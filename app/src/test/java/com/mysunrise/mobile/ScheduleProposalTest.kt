@@ -140,6 +140,24 @@ class ScheduleProposalTest {
         }
     }
 
+    @Test fun serverDraftRetryOnlyAcceptsAnUnchangedEntry() {
+        val path = folder.root.toPath().resolve("schedules.json")
+        val store = DatedScheduleStore(path)
+        val draft = parseScheduleDraft("""{"title":"합성 일정","date":"2026-11-24","start":"23:30","end":"00:15"}""")
+        val saved = store.saveDraft(draft, rejectChanged = true)
+        val reopened = DatedScheduleStore(path)
+        assertEquals(saved, reopened.saveDraft(draft, rejectChanged = true))
+
+        val edited = draft.copy(title = "사용자가 수정한 일정")
+        reopened.edit(draft, edited)
+        val before = Files.readAllBytes(path)
+        val error = assertThrows(ScheduleChangedException::class.java) {
+            reopened.saveDraft(draft, rejectChanged = true)
+        }
+        assertEquals(listOf(edited), error.schedules)
+        assertArrayEquals(before, Files.readAllBytes(path))
+    }
+
     @Test fun approvedGptDraftCanBeUndoneAfterReopenWithoutRemovingOtherSchedules() {
         val path = folder.root.toPath().resolve("schedules.json")
         val store = DatedScheduleStore(path)

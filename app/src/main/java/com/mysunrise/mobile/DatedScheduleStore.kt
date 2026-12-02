@@ -105,10 +105,14 @@ internal class DatedScheduleStore(private val file: Path) {
         if (additions.isEmpty()) current else writeFile(current + additions)
     }
 
-    fun saveDraft(draft: DatedSchedule): DatedScheduleSnapshot = synchronized(writeLock) {
+    fun saveDraft(draft: DatedSchedule, rejectChanged: Boolean = false): DatedScheduleSnapshot = synchronized(writeLock) {
         val snapshot = readSnapshotFile()
         val current = snapshot.schedules
-        if (current.any { it.id == draft.id }) return@synchronized snapshot
+        val existing = current.firstOrNull { it.id == draft.id }
+        if (existing != null) {
+            if (rejectChanged && existing != draft) throw ScheduleChangedException(current)
+            return@synchronized snapshot
+        }
         check(!draft.fixed && draft.series == null && draft.checklist.isEmpty() && draft.reminderMinutes == null)
         check(conflictingSchedule(draft, current) == null)
         DatedScheduleSnapshot(writeFile(current + draft, draft), draft)

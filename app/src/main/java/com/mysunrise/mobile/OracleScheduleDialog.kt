@@ -71,9 +71,12 @@ internal fun OracleScheduleDialog(scheduleStore: DatedScheduleStore, routineStor
                 } catch (_: LinkedCalendarCheckException) {
                     continue
                 }
-                scheduleStore.saveDraft(candidate)
             }
-            val snapshot = scheduleStore.readSnapshot()
+            val snapshot = try {
+                scheduleStore.saveDraft(candidate, rejectChanged = true)
+            } catch (_: ScheduleChangedException) {
+                continue
+            }
             withContext(Dispatchers.Main) { onChanged(snapshot) }
             try {
                 oracle.publish(saved, snapshot.schedules)
@@ -102,23 +105,31 @@ internal fun OracleScheduleDialog(scheduleStore: DatedScheduleStore, routineStor
                         check(pending) { "이미 처리되었거나 만료된 제안이에요." }
                         val current = scheduleStore.read()
                         val (before, after) = proposal.edits(current)
-                        if (before != after && after !in current) {
-                            check(!overlapsRoutine(after, routineStore.read())) { "기존 루틴과 겹쳐요." }
-                            checkLinkedCalendar(context, calendarLinked, listOf(after))
-                            if (before == null) scheduleStore.saveDraft(after)
-                            else {
+                        val snapshot = if (before == null) {
+                            if (after !in current) {
+                                check(!overlapsRoutine(after, routineStore.read())) { "기존 루틴과 겹쳐요." }
+                                checkLinkedCalendar(context, calendarLinked, listOf(after))
+                            }
+                            scheduleStore.saveDraft(after, rejectChanged = true)
+                        } else {
+                            if (before != after) {
+                                check(!overlapsRoutine(after, routineStore.read())) { "기존 루틴과 겹쳐요." }
+                                checkLinkedCalendar(context, calendarLinked, listOf(after))
                                 scheduleStore.applyProposal(before, after)
-                                if (before.reminderMinutes != null) {
-                                    runCatching { ScheduleReminder.update(context, current) }.onFailure {
-                                        withContext(Dispatchers.Main) {
-                                            android.widget.Toast.makeText(context, "일정은 저장했어요. 알림을 다시 확인해 주세요.",
-                                                android.widget.Toast.LENGTH_LONG).show()
-                                        }
-                                    }
+                            }
+                            if (after.reminderMinutes != null) {
+                                // A retry can reach here after the move was saved but its reminder was not refreshed.
+                                try {
+                                    ScheduleReminder.update(context, current)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    withContext(Dispatchers.Main) { onChanged(scheduleStore.readSnapshot()) }
+                                    error("폰에 일정을 저장했어요. 알림 등록이 끝나지 않았으니 제안을 다시 확인해 주세요.")
                                 }
                             }
+                            scheduleStore.readSnapshot()
                         }
-                        val snapshot = scheduleStore.readSnapshot()
                         withContext(Dispatchers.Main) { onChanged(snapshot) }
                         try {
                             oracle.publish(connected, snapshot.schedules)
