@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>미루 · 내가 쌓아온 목표</title>
+  <style>
+    :root { color-scheme:dark; font: 16px/1.55 system-ui,sans-serif; color:#ecf5f2; background:#0d171a; }
+    * { box-sizing:border-box; }
+    body { margin:0; }
+    main { max-width:1040px; margin:auto; padding:clamp(16px,4vw,42px); }
+    h1 { margin:0; font-size:clamp(1.75rem,5vw,3.2rem); letter-spacing:-.055em; }
+    h2 { margin:0 0 12px; font-size:1.12rem; }
+    p { margin:6px 0 16px; color:#b7cecb; }
+    .grid { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(275px,1fr); gap:18px; }
+    section { min-width:0; background:#16272b; border:1px solid #344a4d; border-radius:20px; padding:16px; }
+    canvas { display:block; width:100%; aspect-ratio:1; border-radius:14px; background:#0a171b; }
+    .toolbar { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+    button, select, input[type="text"] { border:1px solid #597574; border-radius:10px; min-height:44px; background:#21383c; color:inherit; font:inherit; padding:6px 10px; }
+    button { cursor:pointer; }
+    button:disabled { cursor:default; opacity:.55; }
+    .share-option { display:flex; align-items:center; gap:8px; min-height:44px; margin-top:6px; }
+    .share-option input { width:18px; height:18px; accent-color:#c0f1d9; }
+    button[aria-pressed="true"] { background:#c0f1d9; color:#10241e; border-color:#c0f1d9; }
+    :focus-visible { outline:3px solid #ffca92; outline-offset:3px; }
+    ul { padding:0; list-style:none; margin:0; }
+    form { display:grid; gap:8px; margin-bottom:12px; }
+    form[hidden] { display:none; }
+    form label { display:grid; gap:4px; }
+    li { margin-top:8px; padding:8px 10px; border-radius:10px; background:#1e3236; }
+    .row { display:flex; flex-wrap:wrap; gap:6px 12px; align-items:center; justify-content:space-between; }
+    .row span { overflow-wrap:anywhere; }
+    .progress-input { display:flex; align-items:center; gap:8px; margin-top:6px; min-height:44px; }
+    .progress-input input { flex:1; min-width:0; min-height:44px; accent-color:#c0f1d9; }
+    .muted { color:#bfd2cf; font-size:.86rem; }
+    .legend { margin-bottom:0; font-size:.875rem; }
+    @media(min-width:731px) { .grid > section:first-child { align-self:start; position:sticky; top:12px; } }
+    @media(max-width:730px) { .grid { grid-template-columns:1fr; } }
+  </style>
+</head>
+<body>
+<main>
+  <h1>내가 쌓아온 목표</h1>
+  <p>작은 행동이 모여 하나의 목표가 됩니다. 예시 데이터에서 공개 범위와 모양을 바꿔보세요.</p>
+  <div class="grid">
+    <section aria-labelledby="shapeHeading">
+      <h2 id="shapeHeading">내 목표 모양</h2>
+      <canvas id="sculpture" width="980" height="980" aria-hidden="true"></canvas>
+      <div class="toolbar" aria-label="모양과 공유">
+        <button id="shape" aria-pressed="false">픽셀아트</button>
+        <button id="tree" aria-pressed="false">트리 모양</button>
+        <button id="turn" type="button">조금 돌리기</button>
+        <button id="spin" aria-pressed="false">회전</button>
+        <button id="preview" aria-pressed="false">공유 미리보기</button>
+        <button id="export">공유용 PNG 저장</button>
+      </div>
+      <label class="share-option"><input id="shareTitle" type="checkbox">저장 이미지에 공개한 전체 목표 제목 넣기</label>
+      <p class="legend">운동은 민트 삼각형, 학습은 보라 사각형, 생활은 주황 마름모입니다. 조각이 선명할수록 진행률이 높습니다. 받은 사람이 저장한 이미지 사본은 회수할 수 없습니다.</p>
+    </section>
+    <section aria-labelledby="listHeading">
+      <h2 id="listHeading">목표별 진행과 공개</h2>
+      <p id="status" role="status">처음에는 모든 목표가 나에게만 보입니다.</p>
+      <form id="addGoal">
+        <label>상위 목표<select id="parentGoal" required></select></label>
+        <label>작은 목표 이름<input id="goalName" type="text" maxlength="50" required></label>
+        <label>유형<select id="goalType"></select></label>
+        <button type="submit">작은 목표 추가</button>
+      </form>
+      <ul id="goals"></ul>
+    </section>
+  </div>
+</main>
+<script>
+  const clear = 'private', progress = 'progress', title = 'title';
+  const names = { fitness:'운동', learning:'학습', life:'생활' };
+  const palette = { fitness:'#6ce8b6', learning:'#c2a6ff', life:'#ffb07b' };
+  const goals = {
+    label:'건강한 아침 만들기', type:'life', privacy:clear, children:[
+      {label:'몸 깨우기', type:'fitness', privacy:clear, children:[
+        {label:'스트레칭 10분', type:'fitness', privacy:clear, amount:100},
+        {label:'가볍게 걷기', type:'fitness', privacy:clear, amount:70},
+        {label:'물 한 잔', type:'life', privacy:clear, amount:100}]},
+      {label:'아침 공부', type:'learning', privacy:clear, children:[
+        {label:'책 10쪽', type:'learning', privacy:clear, amount:45},
+        {label:'어제 노트 다시 보기', type:'learning', privacy:clear, amount:15}]},
+      {label:'저녁 준비', type:'life', privacy:clear, children:[
+        {label:'내일 옷 꺼내기', type:'life', privacy:clear, amount:85},
+        {label:'취침 시간 지키기', type:'life', privacy:clear, amount:60}]}
+    ]
+  };
+  const canvas = document.querySelector('#sculpture');
+  const list = document.querySelector('#goals');
+  const status = document.querySelector('#status');
+  const heading = document.querySelector('#shapeHeading');
+  const exportButton = document.querySelector('#export');
+  const shareTitle = document.querySelector('#shareTitle');
+  const addGoal = document.querySelector('#addGoal');
+  const parentGoal = document.querySelector('#parentGoal');
+  const goalName = document.querySelector('#goalName');
+  const goalType = document.querySelector('#goalType');
+  const parents = [];
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  let publicView = false, pixels = false, treeShape = false, spinning = !reducedMotion.matches;
+  let angle = .36, lastFrame = null, animation = 0, visibleModel = null;
+
+  function project(node, sharing, depth = 0) {
+    if (depth >= 6 || (sharing && node.privacy === clear)) return null;
+    const children = (node.children ?? []).slice(0, 12).map(child => project(child, sharing, depth + 1)).filter(Boolean);
+    if (sharing && node.children && !children.length) return null;
+    if (children.length) return {
+      label:!sharing || node.privacy === title ? node.label : '공개 목표',
+      canShowTitle:sharing && node.privacy === title,
+      type:sharing && node.privacy === progress ? 'life' : node.type,
+      sum:children.reduce((total, child) => total + child.sum, 0),
+      count:children.reduce((total, child) => total + child.count, 0), children
+    };
+    return {
+      label:!sharing || node.privacy === title ? node.label : '공개 목표',
+      canShowTitle:sharing && node.privacy === title,
+      type:sharing && node.privacy === progress ? 'life' : node.type,
+      sum:node.amount ?? 0, count:1, children:[]
+    };
+  }
+
+  function percent(node) {
+    return Math.round(node.sum / node.count);
+  }
+
+  function pieces(node, x, y, level, size, rotation, out) {
+    const sin = Math.sin(rotation), cos = Math.cos(rotation);
+    out.push({x:x*cos + level*sin, y:y + (level*cos-x*sin)*.32, z:level*cos-x*sin, size, node});
+    const offsets = [[0,-.48],[-.56,.46],[.56,.46]];
+    node.children.forEach((child, i) => {
+      const [dx, dy] = offsets[i % 3];
+      const depth = level+(i >= 3 ? (i-1)*size*.21 : (i === 0 ? -.25 : .19)*size);
+      pieces(child, x+dx*size, y+dy*size, depth, size*.49, rotation, out);
+    });
+  }
+
+  function treePieces(node, out, rotation, ring = 0, start = 0, span = Math.PI * 2) {
+    const a = rotation + start + span / 2;
+    const spread = ring * 48;
+    out.push({x:Math.cos(a)*spread, y:-120+ring*72+Math.sin(a)*spread*.19,
+      z:Math.sin(a)*spread, size:ring === 0 ? 31 : Math.max(13,65-ring*9), node});
+    node.children.forEach((child, index, siblings) => {
+      const section = span / siblings.length;
+      treePieces(child,out,rotation,ring+1,start+index*section,section);
+    });
+  }
+
+  function draw(target, model, rotation, includeTitle = false) {
+    const ctx = target.getContext('2d');
+    const size = target.width;
+    ctx.setTransform(size/480,0,0,size/480,0,0);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#0a171b';
+    ctx.fillRect(0,0,480,480);
+    if (!model) {
+      ctx.fillStyle = '#bfd2cf';
+      ctx.font = '17px system-ui,sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('공개된 목표가 없습니다', 240, 244);
+      return;
+    }
+    const forms = [];
+    if (treeShape) {
+      ctx.fillStyle = '#523b34';
+      ctx.fillRect(232,319,16,37);
+      const tree = ctx.createLinearGradient(0,98,0,350);
+      tree.addColorStop(0,'#86cbb128');
+      tree.addColorStop(1,'#164b381a');
+      ctx.beginPath();
+      ctx.moveTo(240,103); ctx.lineTo(386,325); ctx.lineTo(94,325); ctx.closePath();
+      ctx.fillStyle = tree;
+      ctx.fill();
+      ctx.strokeStyle = '#7bbba569';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.beginPath();
+      for (let i=0; i<10; i++) {
+        const a = -Math.PI/2 + i*Math.PI/5, radius = i%2 ? 6 : 15;
+        const x = 240 + Math.cos(a)*radius, y = 70 + Math.sin(a)*radius;
+        if (i === 0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+      }
+      ctx.closePath(); ctx.fillStyle = '#ffd596'; ctx.fill();
+      treePieces(model,forms,rotation);
+    } else {
+      pieces(model,0,-30,0,158,rotation,forms);
+    }
+    forms.sort((a,b) => a.z-b.z || b.size-a.size);
+    for (const form of forms) {
+      const x = 240 + form.x, y = 230 + form.y, radius = form.size * .72;
+      const category = form.node.type;
+      const corners = category === 'fitness' ? 3 : 4;
+      const offset = category === 'learning' ? Math.PI/4 : 0;
+      ctx.fillStyle = palette[category];
+      ctx.strokeStyle = palette[category];
+      ctx.globalAlpha = .17 + percent(form.node)*.0083;
+      ctx.beginPath();
+      for (let i=0; i<corners; i++) {
+        const a = -Math.PI/2 + i*2*Math.PI/corners+offset;
+        const vx = x + Math.cos(a)*radius, vy = y + Math.sin(a)*radius;
+        const px = pixels ? Math.round(vx/8)*8 : vx;
+        const py = pixels ? Math.round(vy/8)*8 : vy;
+        if (i === 0) ctx.moveTo(px,py);
+        else ctx.lineTo(px,py);
+      }
+      ctx.closePath();
+      if (pixels) {
+        ctx.save();
+        ctx.clip();
+        for (let xx=Math.floor((x-radius)/8)*8; xx<x+radius; xx+=8)
+          for (let yy=Math.floor((y-radius)/8)*8; yy<y+radius; yy+=8) ctx.fillRect(xx,yy,7,7);
+        ctx.restore();
+      } else {
+        if (!form.node.children.length) ctx.fill();
+        ctx.lineWidth = Math.max(1, radius/35);
+        ctx.stroke();
+      }
+    }
+    ctx.globalAlpha = 1;
+    if (includeTitle && model.canShowTitle) {
+      ctx.fillStyle = '#ecf5f2';
+      ctx.textAlign = 'center';
+      ctx.font = '600 19px system-ui,sans-serif';
+      ctx.fillText(model.label,240,426,405);
+      ctx.fillStyle = '#b7cecb';
+      ctx.font = '15px system-ui,sans-serif';
+      ctx.fillText(`공개 목표 진행률 ${percent(model)}%`,240,451,405);
+    }
+  }
+
+  function rows(tree, parent, depth = 0) {
+    const item = document.createElement('li');
+    item.style.marginInlineStart = `${Math.min(depth,4)*8}px`;
+    const row = document.createElement('div');
+    row.className = 'row';
+    const text = document.createElement('span');
+    text.dataset.goalSummary = '';
+    text.textContent = `${tree.label} · ${names[tree.type]} · ${percent(parent)}%`;
+    row.append(text);
+    if (!publicView) {
+      const select = document.createElement('select');
+      select.setAttribute('aria-label', `${tree.label} 공개 범위`);
+      for (const [value,label] of [[clear,'나만 보기'],[progress,'진행만'],[title,'제목 공개']]) select.add(new Option(label,value));
+      select.value = tree.privacy;
+      select.addEventListener('change', () => { tree.privacy = select.value; refresh(false); });
+      row.append(select);
+    }
+    item.append(row);
+    if (!publicView && !tree.children?.length) {
+      const control = document.createElement('div');
+      control.className = 'progress-input';
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.min = 0;
+      input.max = 100;
+      input.value = tree.amount ?? 0;
+      input.setAttribute('aria-label', `${tree.label} 진행률`);
+      input.setAttribute('aria-valuetext', `${input.value}%`);
+      input.addEventListener('input', () => {
+        tree.amount = Number(input.value);
+        input.setAttribute('aria-valuetext', `${input.value}%`);
+        refresh(false);
+        const summaries = list.querySelectorAll('[data-goal-summary]');
+        let position = 0;
+        function updateSummary(node) {
+          summaries[position++].textContent = `${node.label} · ${names[node.type]} · ${percent(node)}%`;
+          node.children.forEach(updateSummary);
+        }
+        updateSummary(visibleModel);
+      });
+      control.append(input);
+      item.append(control);
+    }
+    list.append(item);
+    (publicView ? parent.children : tree.children ?? []).forEach((child,i) => rows(child,parent.children[i],depth+1));
+  }
+
+  function refresh(rebuild = true) {
+    const model = project(goals, publicView), shared = project(goals, true);
+    visibleModel = model;
+    heading.textContent = publicView ? '공유 미리보기' : '내 목표 모양';
+    status.textContent = publicView
+      ? shared ? '공개로 선택한 조각만 포함됩니다.' : '상위 목표와 하위 목표를 공개로 바꾸면 여기에 표시됩니다.'
+      : '목표별 범위를 정하세요. 상위 목표를 숨기면 그 아래 목표도 함께 숨겨집니다.';
+    exportButton.disabled = !shared;
+    if (rebuild) {
+      addGoal.hidden = publicView;
+      list.replaceChildren();
+      if (model) rows(publicView ? model : goals,model);
+    }
+    shareTitle.disabled = !shared?.canShowTitle;
+    if (shareTitle.disabled) shareTitle.checked = false;
+    draw(canvas, model, angle, publicView && shareTitle.checked);
+  }
+
+  function refreshParents(selected) {
+    parents.length = 0;
+    let count = 0;
+    function visit(node, depth) {
+      count++;
+      if (depth < 3 && (node.children?.length ?? 0) < 3 && (node.children || !node.amount)) parents.push({node,depth});
+      node.children?.forEach(child => visit(child,depth+1));
+    }
+    visit(goals,0);
+    parentGoal.replaceChildren();
+    if (count < 40) parents.forEach(({node,depth},index) => {
+      parentGoal.add(new Option('— '.repeat(depth) + node.label,String(index),false,node === selected));
+    });
+    addGoal.querySelector('button').disabled = parentGoal.options.length === 0;
+  }
+  for (const [type,label] of Object.entries(names)) goalType.add(new Option(label,type));
+  addGoal.addEventListener('submit',event => {
+    event.preventDefault();
+    const parent = parentGoal.selectedIndex < 0 ? null : parents[Number(parentGoal.value)]?.node;
+    const label = goalName.value.trim();
+    if (!parent || !label || !Object.hasOwn(names,goalType.value)) return;
+    (parent.children ??= []).push({label,type:goalType.value,privacy:clear,amount:0});
+    goalName.value = '';
+    refreshParents(parent);
+    refresh();
+    status.textContent = '작은 목표를 추가했습니다. 처음에는 나에게만 보입니다.';
+    goalName.focus();
+  });
+
+  function track(id, run) {
+    const button = document.querySelector(id);
+    button.addEventListener('click', () => button.setAttribute('aria-pressed',String(run())));
+    return button;
+  }
+  track('#shape', () => { pixels = !pixels; refresh(false); return pixels; });
+  track('#tree', () => { treeShape = !treeShape; refresh(false); return treeShape; });
+  track('#preview', () => { publicView = !publicView; refresh(); return publicView; });
+  document.querySelector('#turn').addEventListener('click', () => { angle += Math.PI/12; refresh(false); });
+  shareTitle.addEventListener('change', () => refresh(false));
+  function frame(now) {
+    if (!spinning) return;
+    if (lastFrame !== null) angle += Math.min(now-lastFrame,40)*.0006;
+    lastFrame = now;
+    draw(canvas,visibleModel,angle,publicView && shareTitle.checked);
+    animation = requestAnimationFrame(frame);
+  }
+  const spin = track('#spin', () => {
+    spinning = !spinning;
+    if (spinning) animation = requestAnimationFrame(frame);
+    else { cancelAnimationFrame(animation); lastFrame = null; }
+    return spinning;
+  });
+  spin.setAttribute('aria-pressed',String(spinning));
+  if (spinning) animation = requestAnimationFrame(frame);
+  reducedMotion.addEventListener('change',event => {
+    if (event.matches && spinning) spin.click();
+  });
+  exportButton.addEventListener('click', () => {
+    const model = project(goals,true);
+    if (!model) return;
+    const output = document.createElement('canvas');
+    output.width = output.height = 1080;
+    draw(output,model,.36,shareTitle.checked);
+    output.toBlob(blob => {
+      if (!blob) { status.textContent = '이미지를 만들지 못했습니다. 다시 시도하세요.'; return; }
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'miru-goals.png';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url),2000);
+    },'image/png');
+  });
+  refreshParents(goals);
+  refresh();
+</script>
+</body>
+</html>

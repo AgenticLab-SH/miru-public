@@ -1,0 +1,20 @@
+[Unit]
+Description=OpenAI Secure MCP Tunnel for Miru only
+After=network-online.target miru-schedule.service
+Requires=miru-schedule.service
+PartOf=miru-schedule.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/miru-schedule/tunnel-client-0.0.21 run --control-plane.api-key=env:CONTROL_PLANE_API_KEY --mcp.server-url=http://127.0.0.1:18794/mcp "--mcp.extra-headers=Authorization: file:%h/.local/share/miru-schedule/mcp-auth-header" --mcp.oauth-discovery=disabled --health.listen-addr=127.0.0.1:18795
+EnvironmentFile=%h/.local/share/miru-schedule/openai-tunnel.env
+Environment=MCP_STARTUP_WAIT_TIMEOUT=20s
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+MemoryMax=256M
+
+[Install]
+WantedBy=default.target

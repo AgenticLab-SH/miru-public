@@ -1,0 +1,17 @@
+[Unit]
+Description=Cloudflare HTTPS ingress for Miru phone sync
+After=network-online.target miru-schedule.service
+Requires=miru-schedule.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate run --token-file %h/.local/share/miru-schedule/cloudflare-phone.token
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+MemoryMax=256M
+
+[Install]
+WantedBy=default.target

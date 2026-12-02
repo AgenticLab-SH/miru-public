@@ -1,0 +1,7 @@
+{
+  "name": "miru-schedule-mcp",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node server.mjs", "test": "node --test" },
+  "dependencies": { "@modelcontextprotocol/sdk": "1.30.0", "zod": "3.25.76" }
+}

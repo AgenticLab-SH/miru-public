@@ -1,0 +1,19 @@
+[Unit]
+Description=Miru private schedule sync and MCP
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/miru-schedule/current
+EnvironmentFile=%h/.local/share/miru-schedule/credentials.env
+Environment=MIRU_STATE_DIR=%h/.local/share/miru-schedule/data
+ExecStart=/usr/bin/node %h/.local/share/miru-schedule/current/oracle.mjs
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+MemoryMax=256M
+
+[Install]
+WantedBy=default.target
