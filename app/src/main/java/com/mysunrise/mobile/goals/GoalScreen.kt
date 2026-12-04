@@ -19,7 +19,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -58,6 +60,11 @@ internal fun GoalScreen(onBack: () -> Unit, onPlanGoal: (String, String) -> Unit
     var showArtwork by rememberSaveable { mutableStateOf(false) }
     val goalScroll = rememberScrollState()
     val shareScroll = rememberScrollState()
+    val compact = LocalConfiguration.current.screenWidthDp <= 320 || LocalDensity.current.fontScale >= 1.5f
+    val selectedNode = tree?.let { model -> model.snapshot().firstOrNull { it.id == selected } ?: model.root }
+    // This state belongs to the goal screen, not the conditional editor or preview.
+    // Selecting another goal or committing a changed node starts a fresh draft.
+    var draft by remember(selectedNode) { mutableStateOf(selectedNode?.let { GoalEditDraft(it) }) }
     BackHandler(enabled = saving || shared || adding) {
         if (!saving) {
             if (shared) shared = false else adding = false
@@ -115,9 +122,12 @@ internal fun GoalScreen(onBack: () -> Unit, onPlanGoal: (String, String) -> Unit
             }
             shared -> MiruGlassPanel {
                 val projection = model.publicProjection()
+                Text("저장된 공개 범위만 미리보고 공유해요. 저장하지 않은 편집은 목표로 돌아오면 그대로 남아요.")
                 if (projection.isEmpty()) {
                     Text("공유할 목표가 아직 없어요. 내 목표에서 공유할 목표와 상위 목표의 공개 범위를 확인해 주세요.")
-                    TextButton(onClick = { shared = false }) { Text("공개 범위 확인하기") }
+                    TextButton(onClick = { shared = false }, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text("공개 범위 확인하기")
+                    }
                 } else {
                     val progressOnly = remember(model) { model.anonymousExport() }
                     val card = remember(progressOnly) { goalShareBitmap(progressOnly) }
@@ -125,7 +135,7 @@ internal fun GoalScreen(onBack: () -> Unit, onPlanGoal: (String, String) -> Unit
                     Image(card.asImageBitmap(), contentDescription = "공개한 진행률 카드",
                         modifier = Modifier.fillMaxWidth().aspectRatio(1f))
                     Text("이미지에는 공개한 진행률만 들어가요.")
-                    Button(enabled = !exporting, onClick = {
+                    Button(enabled = !exporting, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), onClick = {
                         exporting = true
                         notice = null
                         scope.launch {
@@ -136,8 +146,16 @@ internal fun GoalScreen(onBack: () -> Unit, onPlanGoal: (String, String) -> Unit
                         }
                     }) { Text(if (exporting) "이미지 만드는 중" else "이미지 공유") }
                     HorizontalDivider()
-                    projection.forEach { item -> Text("${item.title ?: "공개 목표"} · ${item.progress}%") }
-                    TextButton(enabled = !exporting, onClick = {
+                    Text("공개 텍스트", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+                    projection.forEach { item ->
+                        if (compact) {
+                            Text(item.title ?: "공개 목표", style = MaterialTheme.typography.bodyMedium)
+                            Text("진행률 ${item.progress}%", style = MaterialTheme.typography.labelLarge)
+                        } else {
+                            Text("${item.title ?: "공개 목표"} · ${item.progress}%")
+                        }
+                    }
+                    TextButton(enabled = !exporting, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), onClick = {
                         val text = projection.joinToString("\n") { "${it.title ?: "공개 목표"} · ${it.progress}%" }
                         if (runCatching { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND)
                                 .setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "목표 공유")) }.isFailure) {
@@ -147,7 +165,7 @@ internal fun GoalScreen(onBack: () -> Unit, onPlanGoal: (String, String) -> Unit
                 }
             }
             else -> {
-                val node = model.snapshot().firstOrNull { it.id == selected } ?: model.root
+                val node = checkNotNull(selectedNode)
                 val next = remember(model) { model.nextAction() }
                 MiruGlassPanel {
                     val progress = model.percent(model.root.id)
@@ -171,7 +189,7 @@ internal fun GoalScreen(onBack: () -> Unit, onPlanGoal: (String, String) -> Unit
                         TextButton(onClick = { showArtwork = !showArtwork }) {
                             Text(if (showArtwork) "목표 그림 접기" else "목표 그림 보기")
                         }
-                        TextButton(enabled = !saving && !adding, onClick = {
+                        TextButton(enabled = !saving && !adding, modifier = Modifier.heightIn(min = 48.dp), onClick = {
                             notice = null
                             scope.launch {
                                 shareScroll.scrollTo(0)
@@ -198,9 +216,16 @@ internal fun GoalScreen(onBack: () -> Unit, onPlanGoal: (String, String) -> Unit
                     fun rows(parent: GoalNode, depth: Int): List<Pair<GoalNode,Int>> =
                         listOf(parent to depth) + model.childrenOf(parent.id).flatMap { rows(it, depth + 1) }
                     rows(model.root, 0).forEach { (item, depth) ->
-                        FilterChip(selected = item.id == node.id, onClick = { selected = item.id; adding = false },
-                            modifier = Modifier.padding(start = (depth * 8).dp),
-                            label = { Text("${item.title} · ${item.type.label} · ${model.percent(item.id)}%") })
+                        FilterChip(selected = item.id == node.id, enabled = !saving,
+                            onClick = { selected = item.id; adding = false },
+                            modifier = Modifier.padding(start = (depth * (if (compact) 4 else 8)).dp)
+                                .then(if (compact) Modifier.fillMaxWidth().heightIn(min = 48.dp) else Modifier),
+                            label = {
+                                if (compact) Column(Modifier.padding(vertical = 4.dp)) {
+                                    Text(item.title)
+                                    Text("${item.type.label} · ${model.percent(item.id)}%", style = MaterialTheme.typography.bodyMedium)
+                                } else Text("${item.title} · ${item.type.label} · ${model.percent(item.id)}%")
+                            })
                     }
                 }
                 MiruGlassPanel {
@@ -210,15 +235,14 @@ internal fun GoalScreen(onBack: () -> Unit, onPlanGoal: (String, String) -> Unit
                             Text("선택한 목표를 일정에 넣기")
                         }
                     }
-                    key(node.id, node.ownProgress, node.share) {
-                        val hiddenAncestor = model.hiddenShareAncestor(node.id)
-                        GoalEdit(node, model.percent(node.id), isAction, saving, hiddenAncestor,
-                            onOpenAncestor = { ancestor ->
-                                selected = ancestor.id
-                                adding = false
-                            }) { updated ->
-                            save(model.update(updated), node.id)
-                        }
+                    val hiddenAncestor = model.hiddenShareAncestor(node.id)
+                    GoalEdit(checkNotNull(draft), model.percent(node.id), isAction, saving, hiddenAncestor,
+                        onDraftChange = { draft = it },
+                        onOpenAncestor = { ancestor ->
+                            selected = ancestor.id
+                            adding = false
+                        }) { updated ->
+                        save(model.update(updated), node.id)
                     }
                     if (adding) {
                         GoalNameForm(saving, "작은 목표 저장") { label, type ->
@@ -257,26 +281,19 @@ private fun GoalNameForm(saving: Boolean, action: String, onSave: (String, GoalT
 
 @Composable
 private fun GoalEdit(
-    node: GoalNode, percent: Int, leaf: Boolean, saving: Boolean, hiddenAncestor: GoalNode?,
-    onOpenAncestor: (GoalNode) -> Unit, onSave: (GoalNode) -> Unit,
+    draft: GoalEditDraft, percent: Int, leaf: Boolean, saving: Boolean, hiddenAncestor: GoalNode?,
+    onDraftChange: (GoalEditDraft) -> Unit, onOpenAncestor: (GoalNode) -> Unit, onSave: (GoalNode) -> Unit,
 ) {
-    var progress by remember { mutableIntStateOf(node.ownProgress) }
-    var visibility by remember { mutableStateOf(node.share.visibility) }
-    var publicProgress by remember { mutableStateOf(node.share.progress?.toString().orEmpty()) }
-    var publicTitle by remember { mutableStateOf(node.share.title.orEmpty()) }
-    val currentPercent = if (leaf) progress else percent
-    val publicPercent = publicProgress.toIntOrNull()?.takeIf { it in 0..100 }
-    val choice = when (visibility) {
-        Visibility.HIDDEN -> ShareChoice()
-        Visibility.PROGRESS -> publicPercent?.let { ShareChoice(visibility, it) }
-        Visibility.TITLE -> publicPercent?.takeIf { validTitle(publicTitle.trim()) }
-            ?.let { ShareChoice(visibility, it, publicTitle.trim()) }
-    }
+    val node = draft.original
+    val currentPercent = if (leaf) draft.progress else percent
+    val updated = draft.updatedNode()
     Text(node.title, style = MaterialTheme.typography.titleLarge)
     Text("진행률 ${currentPercent}%")
     if (leaf) {
-        Slider(progress.toFloat(), { progress = it.roundToInt() }, valueRange = 0f..100f, enabled = !saving)
-        TextButton(enabled = !saving && progress < 100, onClick = { progress = 100 }) { Text("완료로 표시") }
+        Slider(draft.progress.toFloat(), { onDraftChange(draft.copy(progress = it.roundToInt())) },
+            valueRange = 0f..100f, enabled = !saving)
+        TextButton(enabled = !saving && draft.progress < 100,
+            onClick = { onDraftChange(draft.copy(progress = 100)) }) { Text("완료로 표시") }
     }
     Text("공개 범위")
     if (hiddenAncestor != null) {
@@ -286,20 +303,26 @@ private fun GoalEdit(
         Text("이 목표를 나만 보기로 두면 아래 목표도 공유에서 가려져요.")
     }
     listOf(Visibility.HIDDEN to "나만 보기", Visibility.PROGRESS to "진행만 공개", Visibility.TITLE to "제목도 공개").forEach { (choice, label) ->
-        FilterChip(visibility == choice, { visibility = choice }, enabled = !saving, label = { Text(label) })
+        FilterChip(draft.visibility == choice, { onDraftChange(draft.copy(visibility = choice)) },
+            enabled = !saving, label = { Text(label) })
     }
-    if (visibility != Visibility.HIDDEN) {
+    if (draft.visibility != Visibility.HIDDEN) {
         Text("공유할 값을 따로 정해요. 내 진행률이 바뀌어도 공유한 값은 그대로예요.")
-        OutlinedTextField(publicProgress, { publicProgress = it.filter { ch -> ch in '0'..'9' }.take(3) },
-            label = { Text("공유할 진행률(0~100%)") }, singleLine = true, enabled = !saving,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-        if (visibility == Visibility.TITLE) {
-            OutlinedTextField(publicTitle, { publicTitle = it.take(80) },
-                label = { Text("공유할 제목") }, singleLine = true, enabled = !saving)
+        OutlinedTextField(draft.publicProgress, { onDraftChange(draft.copy(publicProgress = it.filter { ch -> ch in '0'..'9' }.take(3))) },
+            modifier = Modifier.fillMaxWidth(), label = { Text("공유 진행률") }, supportingText = { Text("0~100%") },
+            singleLine = true, enabled = !saving, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+        if (draft.visibility == Visibility.TITLE) {
+            OutlinedTextField(draft.publicTitle, { onDraftChange(draft.copy(publicTitle = it.take(80))) },
+                modifier = Modifier.fillMaxWidth(), label = { Text("공유 제목") }, singleLine = true, enabled = !saving)
         }
     }
-    Button(enabled = !saving && choice != null && (progress != node.ownProgress || choice != node.share),
-        onClick = { if (choice != null) onSave(node.copy(ownProgress = progress, share = choice)) }) {
+    if (draft != GoalEditDraft(node)) {
+        Text("저장하지 않은 변경이 있어요. 목표를 바꾸거나 내 목표를 닫으면 초기화돼요.",
+            style = MaterialTheme.typography.bodySmall)
+    }
+    Button(enabled = !saving && updated != null && updated != node,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        onClick = { updated?.let(onSave) }) {
         Text("목표 변경 저장")
     }
 }
