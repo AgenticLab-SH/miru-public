@@ -26,6 +26,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -202,6 +203,7 @@ private fun TodayRoutines(reminderScheduleId: String?, onReminderHandled: () -> 
     var draftUndoMessage by remember { mutableStateOf<String?>(null) }
     var showDelay by rememberSaveable { mutableStateOf(false) }
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingTimelineJump by remember { mutableStateOf<TodayTimelineJump?>(null) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
@@ -268,6 +270,11 @@ private fun TodayRoutines(reminderScheduleId: String?, onReminderHandled: () -> 
     }
 
     fun selectDay(picked: LocalDate) {
+        if (picked != date) {
+            pendingTimelineJump = null
+            selectedId = null
+            listState.requestScrollToItem(0)
+        }
         chosenDate = picked.takeUnless { it == routineNow().toLocalDate() }?.toString()
     }
 
@@ -370,23 +377,39 @@ private fun TodayRoutines(reminderScheduleId: String?, onReminderHandled: () -> 
 
     val undoable = savedDraft?.takeIf { it in schedules.orEmpty() }
     val showUndo = undoable != null || draftUndoMessage != null
-    val emptyDay = schedules != null && routines != null && !phone.loading && phone.issue == null &&
-        timeline.isEmpty() && fullDayEvents.isEmpty()
+    val timelineSections = remember(showUndo) { todayTimelineSections(showUndo) }
+    val dayFailed = scheduleLoadFailed || routines == null || phone.issue != null
+    val dayIncomplete = dayFailed || schedules == null || phone.loading
+    val emptyDay = !dayIncomplete && timeline.isEmpty() && fullDayEvents.isEmpty()
+
+    fun jumpToTimelineEntry(id: String) {
+        if (timeline.none { it.id == id }) return
+        selectedId = id
+        pendingTimelineJump = TodayTimelineJump(date, id)
+        showClock = false
+    }
+
+    // Resolve the ID against the same section list rendered below, after switching out of clock mode.
+    LaunchedEffect(pendingTimelineJump, date, showClock, timeline, timelineSections) {
+        val jump = pendingTimelineJump ?: return@LaunchedEffect
+        if (jump.date != date) {
+            pendingTimelineJump = null
+            return@LaunchedEffect
+        }
+        if (showClock) return@LaunchedEffect
+        todayTimelineRowIndex(jump, date, timeline, timelineSections)?.let { index ->
+            listState.requestScrollToItem(index)
+        }
+        pendingTimelineJump = null
+    }
+
     fun openTimelineEntry(id: String) {
         val schedule = scheduleByClockId[id]
         val event = externalById[id]
         when {
             schedule != null -> openSchedule(schedule.id)
             event != null -> openPhoneCalendarEvent(context, event)
-            else -> {
-                val index = timeline.indexOfFirst { it.id == id }
-                if (index >= 0) {
-                    selectedId = id
-                    showClock = false
-                    // Date, navigation and view controls, plus the optional undo item.
-                    listState.requestScrollToItem(3 + (if (showUndo) 1 else 0) + index)
-                }
-            }
+            else -> jumpToTimelineEntry(id)
         }
     }
 
@@ -397,97 +420,107 @@ private fun TodayRoutines(reminderScheduleId: String?, onReminderHandled: () -> 
         contentPadding = PaddingValues(start = 18.dp, top = 18.dp, end = 18.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item(key = "today-heading", contentType = "header") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(if (showingToday) "오늘" else "하루 계획", style = MaterialTheme.typography.headlineMedium,
-                    modifier = Modifier.semantics { heading() })
-                @OptIn(ExperimentalLayoutApi::class)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-                    MiruAction(onClick = { pickScheduleDate(context, date, ::selectDay) },
-                        modifier = Modifier.semantics { contentDescription = "${date.format(routineDateFormat)}, 날짜 선택" }) {
-                        Text(routineDateFormat.format(date))
-                    }
-                    TextButton(onClick = { showWeek = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("주간 일정") }
-                    if (!showingToday) TextButton(onClick = { chosenDate = null },
-                        modifier = Modifier.heightIn(min = 48.dp)) { Text("오늘로 이동") }
-                }
-                if (agenda != null && (agenda.current.isNotEmpty() || agenda.next != null)) {
-                    TodayAgendaCard(agenda, ::openTimelineEntry)
-                } else if (emptyDay) {
-                    Text("이 날의 일정이 없어요.", style = MaterialTheme.typography.titleMedium)
-                } else if (showingToday && schedules != null && routines != null && !phone.loading &&
-                    phone.issue == null && timeline.isNotEmpty()) {
-                    Text("남은 예정 일정이 없어요.", style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-        }
-        item(key = "day-tools") {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (showingToday) TodayWakeCard(openWake)
-                @OptIn(ExperimentalLayoutApi::class)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { calendarPage = CalendarPage.MENU }, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text("휴대폰 캘린더")
-                    }
-                    TextButton(onClick = { showPlanningTools = true }, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text("더 보기")
-                    }
-                }
-            }
-        }
-
-        if (showUndo) item(key = "gpt-draft-undo") {
-            OutlinedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (undoable != null) {
-                        Text("ChatGPT로 추가한 일정", style = MaterialTheme.typography.titleSmall)
-                        Text(undoable.title)
-                        Text("${undoable.start.toLocalDate()} ${undoable.timeLabelOn(undoable.start.toLocalDate())}")
-                        TextButton(enabled = !savingSchedule, onClick = { undoSavedDraft(undoable) }) {
-                            Text(if (savingSchedule) "저장 중…" else "일정 추가 되돌리기")
-                        }
-                    }
-                    draftUndoMessage?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
-                }
-            }
-        }
-        item(key = "daily-view") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (scheduleLoadFailed) {
-                    Text("저장된 일정을 열 수 없어요.", color = MaterialTheme.colorScheme.error)
-                    OutlinedButton(onClick = {
-                        scheduleLoadFailed = false
-                        scheduleReload++
-                    }) { Text("일정 다시 불러오기") }
-                } else if (schedules == null) {
-                    Text("일정을 불러오는 중이에요.", style = MaterialTheme.typography.bodyMedium)
-                }
-                if (routines == null) {
-                    Text("저장된 루틴을 열 수 없어요.", color = MaterialTheme.colorScheme.error)
-                    OutlinedButton(onClick = { routines = runCatching { store.read() }.getOrNull() }) {
-                        Text("다시 불러오기")
-                    }
-                }
-                phone.issue?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                if (phone.loading) Text("휴대폰 캘린더를 불러오는 중이에요.", style = MaterialTheme.typography.bodySmall)
-                if (items.isNotEmpty()) {
-                    Text("루틴 $completed/${items.size} 완료", style = MaterialTheme.typography.labelLarge)
-                    LinearProgressIndicator(progress = { displayed }, modifier = Modifier.fillMaxWidth())
-                    if (!showingToday) Text("완료 체크는 오늘 화면에서 할 수 있어요.", style = MaterialTheme.typography.bodySmall)
-                }
-                if (timeline.isNotEmpty()) {
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                        itemVerticalAlignment = Alignment.CenterVertically) {
-                        Text(if (showClock) "원형 시간표" else "시간순 목록", style = MaterialTheme.typography.titleLarge,
+        items(timelineSections, key = { it.key }, contentType = { it.key }) { section ->
+            when (section) {
+                TodayTimelineSection.HEADING -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(if (showingToday) "오늘" else "하루 계획", style = MaterialTheme.typography.headlineMedium,
                             modifier = Modifier.semantics { heading() })
-                        TextButton(onClick = { showClock = !showClock }) {
-                            Text(if (showClock) "목록으로 보기" else "원형으로 보기")
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                            MiruAction(onClick = { pickScheduleDate(context, date, ::selectDay) },
+                                modifier = Modifier.semantics { contentDescription = "${date.format(routineDateFormat)}, 날짜 선택" }) {
+                                Text(routineDateFormat.format(date))
+                            }
+                            TextButton(onClick = { showWeek = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("주간 일정") }
+                            if (!showingToday) TextButton(onClick = { selectDay(today) },
+                                modifier = Modifier.heightIn(min = 48.dp)) { Text("오늘로 이동") }
+                        }
+                        if (agenda != null && (agenda.current.isNotEmpty() || agenda.next != null)) {
+                            TodayAgendaCard(agenda, ::openTimelineEntry, ::jumpToTimelineEntry)
+                        } else if (emptyDay) {
+                            Text("이 날의 일정이 없어요.", style = MaterialTheme.typography.titleMedium)
+                        } else if (showingToday && !dayIncomplete) {
+                            Text("남은 시간 지정 일정이 없어요.", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        if (dayIncomplete) {
+                            Text(if (dayFailed) "일부 일정을 확인하지 못했어요. 아래에서 상태와 다시 불러오기를 확인해 주세요."
+                                else "일정을 불러오는 중이에요. 표시된 일정이 전부는 아닐 수 있어요.",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                         }
                     }
-                    if (showClock) {
-                        RoutineClock(timeline, date, now.takeIf { showingToday },
-                            scheduleByClockId.isNotEmpty() || external.isNotEmpty(), displayed, onSelect = ::openTimelineEntry)
+                }
+                TodayTimelineSection.TOOLS -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (showingToday) TodayWakeCard(openWake)
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { calendarPage = CalendarPage.MENU }, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Text("휴대폰 캘린더")
+                            }
+                            TextButton(onClick = { showPlanningTools = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Text("더 보기")
+                            }
+                        }
+                    }
+                }
+
+                TodayTimelineSection.UNDO -> {
+                    OutlinedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (undoable != null) {
+                                Text("ChatGPT로 추가한 일정", style = MaterialTheme.typography.titleSmall)
+                                Text(undoable.title)
+                                Text("${undoable.start.toLocalDate()} ${undoable.timeLabelOn(undoable.start.toLocalDate())}")
+                                TextButton(enabled = !savingSchedule, onClick = { undoSavedDraft(undoable) }) {
+                                    Text(if (savingSchedule) "저장 중…" else "일정 추가 되돌리기")
+                                }
+                            }
+                            draftUndoMessage?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+                        }
+                    }
+                }
+                TodayTimelineSection.VIEW -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (scheduleLoadFailed) {
+                            Text("저장된 일정을 열 수 없어요.", color = MaterialTheme.colorScheme.error)
+                            OutlinedButton(onClick = {
+                                scheduleLoadFailed = false
+                                scheduleReload++
+                            }) { Text("일정 다시 불러오기") }
+                        } else if (schedules == null) {
+                            Text("일정을 불러오는 중이에요.", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        if (routines == null) {
+                            Text("저장된 루틴을 열 수 없어요.", color = MaterialTheme.colorScheme.error)
+                            OutlinedButton(onClick = { routines = runCatching { store.read() }.getOrNull() }) {
+                                Text("다시 불러오기")
+                            }
+                        }
+                        phone.issue?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        if (phone.loading) Text("휴대폰 캘린더를 불러오는 중이에요.", style = MaterialTheme.typography.bodySmall)
+                        if (items.isNotEmpty()) {
+                            Text("루틴 $completed/${items.size} 완료", style = MaterialTheme.typography.labelLarge)
+                            LinearProgressIndicator(progress = { displayed }, modifier = Modifier.fillMaxWidth())
+                            if (!showingToday) Text("완료 체크는 오늘 화면에서 할 수 있어요.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (timeline.isNotEmpty()) {
+                            @OptIn(ExperimentalLayoutApi::class)
+                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                                itemVerticalAlignment = Alignment.CenterVertically) {
+                                Text(if (showClock) "원형 시간표" else "시간순 목록", style = MaterialTheme.typography.titleLarge,
+                                    modifier = Modifier.semantics { heading() })
+                                TextButton(onClick = { pendingTimelineJump = null; showClock = !showClock },
+                                    modifier = Modifier.heightIn(min = 48.dp)) {
+                                    Text(if (showClock) "목록으로 보기" else "원형으로 보기")
+                                }
+                            }
+                            if (showClock) {
+                                RoutineClock(timeline, date, now.takeIf { showingToday },
+                                    scheduleByClockId.isNotEmpty() || external.isNotEmpty(), displayed, onSelect = ::openTimelineEntry)
+                            }
+                        }
                     }
                 }
             }
@@ -940,15 +973,18 @@ private fun TodayRoutines(reminderScheduleId: String?, onReminderHandled: () -> 
 private fun routineNow(): LocalDateTime = LocalDateTime.now().truncatedTo(ChronoUnit.MINUTES)
 
 @Composable
-private fun TodayAgendaCard(agenda: TodayAgenda, onOpen: (String) -> Unit) {
+private fun TodayAgendaCard(agenda: TodayAgenda, onOpen: (String) -> Unit, onJump: (String) -> Unit) {
     MiruGlassPanel {
         Text("지금과 다음", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
         if (agenda.current.isNotEmpty()) {
-            for (entry in agenda.current.take(3)) {
+            for (entry in agenda.current.take(TODAY_CURRENT_LIMIT)) {
                 AgendaEntry("지금", entry, onOpen)
             }
-            if (agenda.current.size > 3) {
-                Text("진행 중 ${agenda.current.size}건 · 전체 일정은 아래에서 확인", style = MaterialTheme.typography.bodySmall)
+            agenda.overflowTargetId()?.let { targetId ->
+                OutlinedButton(onClick = { onJump(targetId) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text("진행 중 ${agenda.current.size}건 · 목록에서 모두 보기")
+                }
             }
         }
         agenda.next?.let { next ->
@@ -981,6 +1017,12 @@ private fun RoutineRow(
 ) {
     val colors = MaterialTheme.colorScheme
     val border = if (active || selected) BorderStroke(1.dp, colors.primary) else null
+    val stacked = LocalDensity.current.fontScale >= 1.5f
+    val editButton: @Composable () -> Unit = {
+        TextButton(onClick = onEdit, modifier = Modifier.heightIn(min = 48.dp).semantics {
+            contentDescription = "${routine.title} 편집"
+        }) { Text("편집") }
+    }
     Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), border = border,
         colors = CardDefaults.cardColors(containerColor = colors.surface)) {
         Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -993,11 +1035,9 @@ private fun RoutineRow(
                 Text(routine.timeLabel(), style = MaterialTheme.typography.bodySmall, color = colors.primary)
                 Text(routine.title, style = MaterialTheme.typography.titleMedium)
                 if (active) Text("진행 중", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                if (stacked) editButton()
             }
-            TextButton(onClick = onEdit,
-                modifier = Modifier.semantics { contentDescription = "${routine.title} 편집" }) {
-                Text("편집")
-            }
+            if (!stacked) editButton()
         }
     }
 }
@@ -1005,6 +1045,7 @@ private fun RoutineRow(
 @Composable
 private fun DatedScheduleRow(schedule: DatedSchedule, date: LocalDate, active: Boolean, onOpen: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val stacked = LocalDensity.current.fontScale >= 1.5f
     Card(onClick = onOpen, modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         border = if (active) BorderStroke(1.dp, colors.primary) else null,
@@ -1021,8 +1062,9 @@ private fun DatedScheduleRow(schedule: DatedSchedule, date: LocalDate, active: B
                 }
                 val status = schedule.progressLabel ?: if (active) "진행 중" else null
                 status?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = colors.primary) }
+                if (stacked) Text("상세", color = colors.primary, style = MaterialTheme.typography.labelLarge)
             }
-            Text("상세", color = colors.primary, style = MaterialTheme.typography.labelLarge)
+            if (!stacked) Text("상세", color = colors.primary, style = MaterialTheme.typography.labelLarge)
         }
     }
 }
