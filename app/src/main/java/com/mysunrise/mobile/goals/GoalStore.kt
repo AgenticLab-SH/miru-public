@@ -5,25 +5,58 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.FileOutputStream
 import java.nio.file.Files
+import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
-internal class GoalStore(context: Context) {
-    private val file = context.filesDir.toPath().resolve("miru-goals-v1.json")
+internal class GoalStore(private val file: Path) {
+    constructor(context: Context) : this(context.filesDir.toPath().resolve("miru-goals-v1.json"))
 
-    fun read(): GoalTree? = if (Files.notExists(file)) null else decodeGoals(String(Files.readAllBytes(file), Charsets.UTF_8))
+    fun read(): GoalTree? = synchronized(lock) { readFile() }
 
-    fun write(tree: GoalTree) {
+    fun write(expected: GoalTree?, tree: GoalTree) = synchronized(lock) {
+        check(readFile()?.snapshot() == expected?.snapshot()) { "Goal changed" }
+        writeFile(tree, scheduleReceipts())
+    }
+
+    fun completeAction(id: String, scheduleId: String? = null): Boolean = synchronized(lock) {
+        val current = readFile() ?: return@synchronized false
+        val receipts = scheduleReceipts()
+        if (scheduleId != null && scheduleId in receipts) return@synchronized true
+        val node = current.action(id) ?: return@synchronized false
+        if (node.ownProgress < 100 || scheduleId != null) {
+            writeFile(current.update(node.copy(ownProgress = 100)), if (scheduleId == null) receipts else receipts + scheduleId)
+        }
+        true
+    }
+
+    private fun scheduleReceipts(): Set<String> {
+        if (Files.notExists(file)) return emptySet()
+        val rows = JSONObject(String(Files.readAllBytes(file), Charsets.UTF_8))
+            .optJSONArray("completedFromSchedule") ?: return emptySet()
+        return List(rows.length()) { rows.getString(it) }.toSet()
+    }
+
+    private fun readFile(): GoalTree? =
+        if (Files.notExists(file)) null else decodeGoals(String(Files.readAllBytes(file), Charsets.UTF_8))
+
+    private fun writeFile(tree: GoalTree, receipts: Set<String>) {
         val temp = Files.createTempFile(file.parent, "goals-", ".tmp")
         try {
             FileOutputStream(temp.toFile()).use { out ->
-                out.write(encodeGoals(tree).toByteArray(Charsets.UTF_8))
+                val json = JSONObject(encodeGoals(tree))
+                if (receipts.isNotEmpty()) json.put("completedFromSchedule", JSONArray(receipts.sorted()))
+                out.write(json.toString().toByteArray(Charsets.UTF_8))
                 out.fd.sync()
             }
             Files.move(temp, file, ATOMIC_MOVE, REPLACE_EXISTING)
         } finally {
             Files.deleteIfExists(temp)
         }
+    }
+
+    private companion object {
+        val lock = Any()
     }
 }
 

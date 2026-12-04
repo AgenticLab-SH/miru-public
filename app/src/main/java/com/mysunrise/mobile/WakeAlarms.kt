@@ -104,7 +104,11 @@ internal fun decodeWakeAlarm(raw: JSONObject): WakeAlarm {
         decodeWakeBehavior(raw.optJSONObject("behavior")), raw.optString("group").trim().take(28))
 }
 
-internal data class WakeDelay(val id: String, val at: Long, val occurrence: Long, val count: Int)
+internal data class WakeDelay(val id: String, val at: Long, val occurrence: Long, val count: Int) {
+    // Recreate a canceled reservation if it is still within the existing ring delivery window.
+    fun triggerOnRefresh(now: Long): Long? =
+        if (now - at > 10 * 60_000L) null else maxOf(at, now)
+}
 internal data class RingWake(val alarm: WakeAlarm, val at: Long, val delayed: Int = 0) {
     val token: String get() = "${alarm.id}:$at:$delayed"
 

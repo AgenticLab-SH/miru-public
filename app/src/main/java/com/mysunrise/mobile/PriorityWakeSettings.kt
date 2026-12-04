@@ -77,7 +77,7 @@ internal fun PriorityWakeSettings(
         Text("최대 ${config.wakeLimitMinutes}분")
         Slider(value = config.wakeLimitMinutes.toFloat(), onValueChange = { onChange(config.copy(wakeLimitMinutes = it.roundToInt())) },
             valueRange = 2f..10f, steps = 7)
-        Text("위 알람 동작은 기상 설정 저장을 눌러 적용해요.", style = MaterialTheme.typography.bodySmall)
+        Text("위 알람 동작은 ‘기상 알람 설정 저장’을 눌러 적용해요.", style = MaterialTheme.typography.bodySmall)
         OutlinedButton(onClick = { testing = true }) { Text("소리·진동 시험") }
         if (testing) {
             AlertDialog(

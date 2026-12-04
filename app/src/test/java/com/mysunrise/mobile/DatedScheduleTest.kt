@@ -14,6 +14,13 @@ class DatedScheduleTest {
     @get:Rule val files = TemporaryFolder()
     private val day = LocalDate.of(2026, 11, 22)
 
+    @Test fun todayStartsAtTheNextQuarterHourIncludingAcrossMidnight() {
+        assertEquals(day.atTime(9, 45), defaultScheduleStart(day, day.atTime(9, 34, 29)))
+        assertEquals(day.atTime(10, 0), defaultScheduleStart(day, day.atTime(9, 45)))
+        assertEquals(day.plusDays(1).atStartOfDay(), defaultScheduleStart(day, day.atTime(23, 59)))
+        assertEquals(day.plusDays(1).atTime(7, 0), defaultScheduleStart(day.plusDays(1), day.atTime(23, 59)))
+    }
+
     @Test fun overnightScheduleReusesItsIdAndClipsEachDay() {
         val event = schedule("overnight", "23:30", "00:15")
         val first = checkNotNull(event.onDay(day))
@@ -57,6 +64,22 @@ class DatedScheduleTest {
         val saved = DatedScheduleStore(path).read()
         assertEquals(2, saved.size)
         assertEquals(mapOf(original.id to updated, another.id to another), saved.associateBy { it.id })
+    }
+
+    @Test fun goalActionLinkSurvivesReopeningScheduleEditsAndTimeMoves() {
+        val path = files.root.toPath().resolve("dated-schedules-v1.json")
+        val store = DatedScheduleStore(path)
+        val original = schedule("first", "07:00", "08:00").copy(goalActionId = "goal-1")
+        store.save(original)
+        val reopened = DatedScheduleStore(path)
+        assertEquals(original, reopened.read().single())
+        val edited = original.copy(title = "새 이름")
+        reopened.edit(original, edited)
+        val moved = edited.copy(start = edited.start.plusHours(1), end = edited.end.plusHours(1))
+        reopened.applyProposal(edited, moved)
+        assertEquals(moved, store.read().single())
+        reopened.undoProposal(edited, moved)
+        assertEquals(edited, store.read().single())
     }
 
     @Test fun corruptOrUnsupportedDataCannotBeReplacedByASave() {

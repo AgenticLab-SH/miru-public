@@ -7,6 +7,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.time.Instant
 import java.time.LocalDateTime
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
@@ -24,6 +25,15 @@ internal class DatedScheduleStore(private val file: Path) {
         writeFile(readFile().filterNot { it.id == schedule.id } + schedule)
     }
 
+    fun updateOccurrence(expected: DatedSchedule, change: (DatedSchedule) -> DatedSchedule): DatedSchedule? =
+        synchronized(writeLock) {
+            val current = readFile()
+            if (current.firstOrNull { it.id == expected.id } != expected) return@synchronized null
+            val updated = change(expected)
+            if (updated != expected) writeFile(current.map { if (it.id == expected.id) updated else it })
+            updated
+        }
+
     fun edit(
         expected: DatedSchedule,
         edited: DatedSchedule,
@@ -40,7 +50,10 @@ internal class DatedScheduleStore(private val file: Path) {
                     expected.reminderMinutes != edited.reminderMinutes
                 membership.copy(editedSeparately = membership.editedSeparately || localChange)
             }
-            return@synchronized writeFile(current.map { if (it.id == expected.id) edited.copy(series = series) else it })
+            val updated = expected.copy(title = edited.title, start = edited.start, end = edited.end,
+                fixed = edited.fixed, checklist = edited.checklist, reminderMinutes = edited.reminderMinutes,
+                series = series).resetChangedReminder(expected)
+            return@synchronized writeFile(current.map { if (it.id == expected.id) updated else it })
         }
         val members = checkSeries(current, expected, seriesSnapshot)
         val ids = members.mapTo(mutableSetOf()) { it.id }
@@ -113,7 +126,8 @@ internal class DatedScheduleStore(private val file: Path) {
             if (rejectChanged && existing != draft) throw ScheduleChangedException(current)
             return@synchronized snapshot
         }
-        check(!draft.fixed && draft.series == null && draft.checklist.isEmpty() && draft.reminderMinutes == null)
+        check(!draft.fixed && draft.series == null && draft.checklist.isEmpty() && draft.reminderMinutes == null &&
+            draft.goalActionId == null && draft.progress == null)
         check(conflictingSchedule(draft, current) == null)
         DatedScheduleSnapshot(writeFile(current + draft, draft), draft)
     }
@@ -144,7 +158,8 @@ internal class DatedScheduleStore(private val file: Path) {
         replacement: DatedSchedule,
         checkOverlap: Boolean,
     ): List<DatedSchedule> {
-        check(replacement.copy(start = expected.start, end = expected.end) == expected)
+        check(replacement.copy(start = expected.start, end = expected.end,
+            snoozedUntil = expected.snoozedUntil, lastReminderAt = expected.lastReminderAt) == expected)
         return replaceMovedSchedules(listOf(expected to replacement), checkOverlap)
     }
 
@@ -154,7 +169,7 @@ internal class DatedScheduleStore(private val file: Path) {
     ): List<DatedSchedule> = synchronized(writeLock) {
         val schedules = readFile()
         val current = schedules.associateBy { it.id }
-        if (changes.any { (expected, _) -> current[expected.id] != expected || expected.fixed }) {
+        if (changes.any { (expected, _) -> current[expected.id] != expected || !expected.canReschedule }) {
             throw ScheduleChangedException(schedules)
         }
         val replacements = changes.associate { (expected, replacement) -> expected.id to replacement }
@@ -177,6 +192,10 @@ internal class DatedScheduleStore(private val file: Path) {
             val row = JSONObject().put("id", item.id).put("title", item.title)
                 .put("start", item.start.toString()).put("end", item.end.toString()).put("fixed", item.fixed)
                 .put("checklist", checklist).put("reminderMinutes", item.reminderMinutes ?: JSONObject.NULL)
+            item.goalActionId?.let { row.put("goalActionId", it) }
+            item.progress?.let { row.put("progress", it.name) }
+            item.snoozedUntil?.let { row.put("snoozedUntil", it.toString()) }
+            item.lastReminderAt?.let { row.put("lastReminderAt", it.toString()) }
             item.series?.let {
                 val series = JSONObject().put("id", it.seriesId)
                     .put("start", it.baseStart.toString()).put("end", it.baseEnd.toString())
@@ -239,7 +258,11 @@ internal class DatedScheduleStore(private val file: Path) {
             DatedSchedule(row.getString("id"), row.getString("title"),
                 LocalDateTime.parse(row.getString("start")), LocalDateTime.parse(row.getString("end")),
                 row.getBoolean("fixed"), checklist,
-                if (row.isNull("reminderMinutes")) null else row.getInt("reminderMinutes"), series)
+                if (row.isNull("reminderMinutes")) null else row.getInt("reminderMinutes"), series,
+                if (row.isNull("goalActionId")) null else row.getString("goalActionId"),
+                if (row.isNull("progress")) null else ScheduleProgress.valueOf(row.getString("progress")),
+                if (row.isNull("snoozedUntil")) null else Instant.parse(row.getString("snoozedUntil")),
+                if (row.isNull("lastReminderAt")) null else Instant.parse(row.getString("lastReminderAt")))
         }
         require(schedules.distinctBy { it.id }.size == schedules.size) { "Duplicate schedule IDs" }
         val loaded = if (version == 1) recoverLegacySeries(schedules) else schedules
@@ -248,7 +271,8 @@ internal class DatedScheduleStore(private val file: Path) {
             loaded.firstOrNull { row ->
                 row.id == it.optString("id") && row.title == it.optString("title") &&
                     row.start.toString() == it.optString("start") && row.end.toString() == it.optString("end") &&
-                    !row.fixed && row.series == null && row.checklist.isEmpty() && row.reminderMinutes == null
+                    !row.fixed && row.series == null && row.checklist.isEmpty() && row.reminderMinutes == null &&
+                    row.goalActionId == null && row.progress == null
             }
         }
         return DatedScheduleSnapshot(loaded, undoDraft)

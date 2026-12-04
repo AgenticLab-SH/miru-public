@@ -44,15 +44,29 @@ class RoutineTest {
         assertFalse(night.isActiveAt(15))
     }
 
-    @Test fun nextRoutineWrapsToTomorrowAndStartOnlyRoutineHasNoInventedDuration() {
+    @Test fun agendaSelectsTheClosestFutureEntryAndDoesNotWrapToTomorrow() {
+        val day = LocalDate.of(2026, 12, 3)
         val first = routine("first", "07:00")
         val later = routine("later", "12:00", "12:40")
         assertNull(first.durationMinutes)
         assertTrue(first.isActiveAt(420))
         assertFalse(first.isActiveAt(421))
-        assertEquals(later, nextRoutine(listOf(first, later), 420))
-        assertEquals(first, nextRoutine(listOf(first, later), 720))
-        assertNull(nextRoutine(emptyList(), 420))
+        assertEquals(TodayAgenda(listOf(first), later), todayAgenda(listOf(first, later), 420, day))
+        assertEquals(TodayAgenda(listOf(later), null), todayAgenda(listOf(first, later), 720, day))
+        assertEquals(TodayAgenda(emptyList(), null), todayAgenda(emptyList(), 420, day))
+    }
+
+    @Test fun agendaKeepsDatedAndExternalEntriesAndHidesCompletedRoutines() {
+        val day = LocalDate.of(2026, 12, 3)
+        val done = routine("done", "07:01").withCompletionToggled(day)
+        val scheduled = routine("dated:night", "00:00", "07:15")
+        val calendar = routine("phone-calendar:1:2:3", "07:05", "07:45")
+        val other = routine("later", "08:00")
+        assertEquals(TodayAgenda(listOf(scheduled), calendar),
+            todayAgenda(listOf(other, done, scheduled, calendar), 420, day))
+        assertEquals(TodayAgenda(listOf(scheduled, calendar), other),
+            todayAgenda(listOf(done, scheduled, calendar, other), 425, day))
+        assertEquals(done, todayAgenda(listOf(done), 420, day.plusDays(1)).next)
     }
 
     @Test fun overlappingRoutinesUseSeparateTracksIncludingAcrossMidnight() {

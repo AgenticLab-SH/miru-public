@@ -7,6 +7,7 @@ import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/
 import { z } from 'zod';
 import { preview, scheduleSnapshot } from './schedule.mjs';
 import { scheduleServerInfo, scheduleTools } from './tools.mjs';
+import { notionWeeklyRoute, NotionWeeklyError, weeklyNotionPath } from './notion-weekly.mjs';
 
 // Node 18 exposes Web Crypto as a module but does not enable the global used by the MCP transport.
 globalThis.crypto ??= webcrypto;
@@ -20,7 +21,7 @@ class RequestError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-async function jsonBody(req) {
+async function jsonBody(req, limit = maxBody) {
   if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json')
     throw new RequestError(415, 'json_required');
   const chunks = [];
@@ -28,7 +29,7 @@ async function jsonBody(req) {
   // Keep the stream available for a bounded error response on overflow.
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     bytes += chunk.length;
-    if (bytes > maxBody) {
+    if (bytes > limit) {
       req.resume();
       throw new RequestError(413, 'body_too_large');
     }
@@ -46,7 +47,9 @@ const publishSchema = z.object({
   snapshot: scheduleSnapshot,
 }).strict();
 
-export async function oracleServer({ directory, phoneToken, mcpToken, phonePort }) {
+const phoneRoutes = new Set(['/phone/inbox', '/phone/publish', '/phone/ack', weeklyNotionPath]);
+
+export async function oracleServer({ directory, phoneToken, mcpToken, phonePort, notion, notionFetch }) {
   if (!path.isAbsolute(directory) || !/^[a-f0-9]{64}$/.test(phoneToken ?? '') ||
       !/^[a-f0-9]{64}$/.test(mcpToken ?? '') || phoneToken === mcpToken)
     throw new Error('Miru requires an absolute state directory and separate high-entropy credentials');
@@ -85,6 +88,10 @@ export async function oracleServer({ directory, phoneToken, mcpToken, phonePort 
     pending = write.catch(() => {});
     return write;
   }
+  const notionRoute = notionWeeklyRoute({ config: notion, fetcher: notionFetch, checkpoint: next =>
+    next === undefined ? Promise.resolve(state.notionWeekly ?? {}) : update(data => ({
+      next: { ...data, notionWeekly: next },
+    })) });
   const active = item => item.decision === 'pending' && Date.parse(item.createdAt) + 7 * dayMs > Date.now();
   const inventory = data => ({ revision: data.revision, proposals: data.inbox.filter(active) });
   async function enqueue(_snapshot, input) {
@@ -147,9 +154,13 @@ export async function oracleServer({ directory, phoneToken, mcpToken, phonePort 
           await mcp.close();
         }
       }
-      if (!['/phone/inbox', '/phone/publish', '/phone/ack'].includes(req.url))
+      if (!phoneRoutes.has(req.url))
         return send(res, 404, { error: 'not_found' });
       authorize(req, phoneDigest);
+      if (req.url === weeklyNotionPath) {
+        const result = await notionRoute(req.method, () => jsonBody(req, 4096));
+        return send(res, result.state === 'unknown' ? 202 : 200, result);
+      }
       if (req.url === '/phone/inbox' && req.method === 'GET') return send(res, 200, inventory(state));
       if (req.url === '/phone/publish' && req.method === 'PUT') {
         const parsed = publishSchema.safeParse(await jsonBody(req));
@@ -179,14 +190,16 @@ export async function oracleServer({ directory, phoneToken, mcpToken, phonePort 
       send(res, 405, { error: 'method_not_allowed' });
     } catch (error) {
       if (res.headersSent) res.destroy();
-      else send(res, error instanceof RequestError ? error.status : 500,
-        { error: error instanceof RequestError ? error.message : 'operation_failed' });
+      else {
+        const known = error instanceof RequestError || error instanceof NotionWeeklyError;
+        send(res, known ? error.status : 500, { error: known ? error.message : 'operation_failed' });
+      }
     }
   };
   const server = createServer(limits, handle);
   if (phonePort != null) {
     const phoneServer = createServer(limits, (req, res) => {
-      if (['/phone/inbox', '/phone/publish', '/phone/ack'].includes(req.url)) return void handle(req, res);
+      if (phoneRoutes.has(req.url)) return void handle(req, res);
       res.setHeader('cache-control', 'no-store');
       send(res, 404, { error: 'not_found' });
     });
@@ -199,6 +212,8 @@ export async function oracleServer({ directory, phoneToken, mcpToken, phonePort 
 if (process.argv[1] && import.meta.url === pathToFileURL(await realpath(process.argv[1])).href) {
   const server = await oracleServer({ directory: process.env.MIRU_STATE_DIR,
     phoneToken: process.env.MIRU_PHONE_TOKEN, mcpToken: process.env.MIRU_MCP_TOKEN,
-    phonePort: 18796 });
+    phonePort: 18796, notion: { enabled: process.env.MIRU_NOTION_ENABLED === '1',
+      token: process.env.MIRU_NOTION_TOKEN, blockId: process.env.MIRU_NOTION_WEEKLY_BLOCK_ID,
+      week: process.env.MIRU_NOTION_WEEK } });
   server.listen(Number(process.env.MIRU_PORT ?? 18794), '127.0.0.1');
 }

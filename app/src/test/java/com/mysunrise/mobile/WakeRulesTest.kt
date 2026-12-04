@@ -5,6 +5,16 @@ import org.junit.Test
 import java.time.LocalTime
 
 class WakeRulesTest {
+    @Test fun savingWakeAndFadeSettingsOnlyAppliesTheirOwnFields() {
+        val saved = SunriseConfig(bulbIp = "192.0.2.20", hour = 6, minute = 30, enabled = true,
+            maxBrightness = 80, fadeSteps = 60)
+        val draft = saved.copy(bulbIp = "192.0.2.21", hour = 8, minute = 0, enabled = false,
+            durationMinutes = 50, maxBrightness = 100, fadeSteps = 90)
+        assertEquals(saved.copy(hour = 8, minute = 0, enabled = false, durationMinutes = 50),
+            saved.withWakeSettings(draft))
+        assertEquals(saved.copy(maxBrightness = 100, fadeSteps = 90), saved.withFadeSettings(draft))
+    }
+
     @Test fun overnightIncludesMidnightAndExcludesEnd() {
         val rule = WakeRules(enabled = true)
         assertFalse(rule.activeAt(LocalTime.of(22, 59)))

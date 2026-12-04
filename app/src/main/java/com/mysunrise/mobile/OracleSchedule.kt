@@ -80,47 +80,59 @@ internal class OracleSchedule(context: Context) {
 
     private fun request(connection: OracleConnection, route: String, method: String,
         body: JSONObject? = null): OracleInbox {
-        val http = URI(connection.endpoint.trimEnd('/') + route).toURL().openConnection() as HttpsURLConnection
-        try {
-            http.requestMethod = method
-            http.instanceFollowRedirects = false
-            http.connectTimeout = 7_000
-            http.readTimeout = 10_000
-            http.setRequestProperty("Authorization", "Bearer ${connection.token}")
-            if (body != null) {
-                val bytes = body.toString().toByteArray(Charsets.UTF_8)
-                require(bytes.size <= 512_000) { "일정이 너무 많아 한 번에 동기화하지 못했어요." }
-                http.doOutput = true
-                http.setRequestProperty("Content-Type", "application/json")
-                http.setFixedLengthStreamingMode(bytes.size)
-                http.outputStream.use { it.write(bytes) }
-            }
-            when (http.responseCode) {
-                200 -> Unit
-                401 -> error("연결 키가 맞지 않아요.")
-                409 -> error("서버 일정이나 제안 상태가 바뀌었어요. 기존 일정은 덮어쓰지 않았어요.")
-                else -> error("Oracle 응답을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.")
-            }
-            val data = http.inputStream.use { stream ->
-                val bytes = java.io.ByteArrayOutputStream()
-                val buffer = ByteArray(4_096)
-                while (true) {
-                    val count = stream.read(buffer)
-                    if (count < 0) break
-                    check(bytes.size() + count <= 512_000)
-                    bytes.write(buffer, 0, count)
-                }
-                JSONObject(bytes.toString(Charsets.UTF_8.name()))
-            }
-            val rows = data.getJSONArray("proposals")
-            return OracleInbox(data.getLong("revision"), List(rows.length()) { index ->
-                val item = rows.getJSONObject(index)
-                OracleProposal(item.getString("id"), item.optJSONObject("before"),
-                    item.getJSONObject("after"), item.getJSONObject("phoneProposal"))
-            })
-        } finally {
-            http.disconnect()
+        val reply = oraclePhoneRequest(connection, route, method, body)
+        when (reply.status) {
+            200 -> Unit
+            401 -> error("연결 키가 맞지 않아요.")
+            409 -> error("서버 일정이나 제안 상태가 바뀌었어요. 기존 일정은 덮어쓰지 않았어요.")
+            else -> error("Oracle 응답을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.")
         }
+        val data = checkNotNull(reply.body)
+        val rows = data.getJSONArray("proposals")
+        return OracleInbox(data.getLong("revision"), List(rows.length()) { index ->
+            val item = rows.getJSONObject(index)
+            OracleProposal(item.getString("id"), item.optJSONObject("before"),
+                item.getJSONObject("after"), item.getJSONObject("phoneProposal"))
+        })
+    }
+}
+
+internal data class OraclePhoneReply(val status: Int, val body: JSONObject?)
+
+internal fun oraclePhoneRequest(
+    connection: OracleConnection, route: String, method: String, body: JSONObject?,
+): OraclePhoneReply {
+    val http = URI(connection.endpoint.trimEnd('/') + route).toURL().openConnection() as HttpsURLConnection
+    try {
+        http.requestMethod = method
+        http.instanceFollowRedirects = false
+        http.connectTimeout = 7_000
+        http.readTimeout = 13_000
+        http.setRequestProperty("Authorization", "Bearer ${connection.token}")
+        if (body != null) {
+            val bytes = body.toString().toByteArray(Charsets.UTF_8)
+            require(bytes.size <= 512_000) { "한 번에 보낼 수 있는 데이터 크기를 넘었어요." }
+            http.doOutput = true
+            http.setRequestProperty("Content-Type", "application/json")
+            http.setFixedLengthStreamingMode(bytes.size)
+            http.outputStream.use { it.write(bytes) }
+        }
+        val status = http.responseCode
+        val stream = if (status in 200..299) http.inputStream else http.errorStream
+        val data = stream?.use {
+            val bytes = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(4_096)
+            while (true) {
+                val count = it.read(buffer)
+                if (count < 0) break
+                check(bytes.size() + count <= 512_000)
+                bytes.write(buffer, 0, count)
+            }
+            runCatching { JSONObject(bytes.toString(Charsets.UTF_8.name())) }.getOrNull()
+        }
+        return OraclePhoneReply(status, data)
+    } finally {
+        http.disconnect()
     }
 }
 

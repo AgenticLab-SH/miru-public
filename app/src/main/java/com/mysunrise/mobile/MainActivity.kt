@@ -64,20 +64,16 @@ class MainActivity : ComponentActivity() {
         openWake = savedInstanceState?.getBoolean("openWake") ?: (intent.action == OPEN_WAKE)
         setContent {
             var theme by remember { mutableStateOf(readMiruTheme(this)) }
-            var showAd by remember { mutableStateOf(miruAppearance(this).getBoolean("sample_ad", false)) }
-            var showSettings by rememberSaveable { mutableStateOf(false) }
-            val toggleAd: (Boolean) -> Unit = {
-                miruAppearance(this).edit().putBoolean("sample_ad", it).apply()
-                showAd = it
-            }
             MiruTheme(theme) {
                 RoutineHome(reminderScheduleId, onReminderHandled = { reminderScheduleId = null },
                     openWake = openWake, onWakeOpened = { openWake = false },
-                    showAd = showAd, hideAd = { toggleAd(false) },
-                    openSettings = { showSettings = true }) { lighting, openLighting, openWakeSettings ->
+                    theme = theme, onTheme = {
+                        miruAppearance(this).edit().putString("theme", it.name).apply()
+                        theme = it
+                    }) { lighting, editWake, onWakeEditorOpened, openLighting, openWakeSettings ->
                     SunriseScreen(
                         lighting = lighting, openLighting = openLighting, openWakeSettings = openWakeSettings,
-                        showAd = showAd, hideAd = { toggleAd(false) },
+                        editWake = editWake, onWakeEditorOpened = onWakeEditorOpened,
                         onNotifications = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -100,15 +96,6 @@ class MainActivity : ComponentActivity() {
                             )
                         },
                     )
-                }
-                if (showSettings && !openWake && reminderScheduleId == null) {
-                    MiruSettingsDialog(theme, onTheme = {
-                        miruAppearance(this).edit().putString("theme", it.name).apply()
-                        theme = it
-                    }, showAd, onToggleAd = toggleAd, close = { showSettings = false })
-                }
-                LaunchedEffect(openWake, reminderScheduleId) {
-                    if (openWake || reminderScheduleId != null) showSettings = false
                 }
             }
         }
@@ -149,10 +136,10 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun SunriseScreen(
     lighting: Boolean,
+    editWake: Boolean,
+    onWakeEditorOpened: () -> Unit,
     openLighting: () -> Unit,
     openWakeSettings: () -> Unit,
-    showAd: Boolean,
-    hideAd: () -> Unit,
     onNotifications: () -> Unit,
     onExactAlarmPermission: () -> Unit,
     onPreview: (SunriseConfig) -> Unit,
@@ -164,9 +151,11 @@ private fun SunriseScreen(
     var saved by remember(context) { mutableStateOf(ConfigStore.load(context)) }
     var cfg by rememberSaveable { mutableStateOf(saved) }
     var editingWake by rememberSaveable { mutableStateOf(false) }
+    var showWakeOptions by rememberSaveable { mutableStateOf(false) }
     var wakeStatus by rememberSaveable { mutableStateOf<String?>(null) }
     var wakeLightStatus by remember { mutableStateOf<String?>(null) }
     var status by rememberSaveable { mutableStateOf("") }
+    var connectionStatus by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var hasWizKey by remember { mutableStateOf(wizKeys.hasKey()) }
     val importWizKey = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -176,9 +165,9 @@ private fun SunriseScreen(
                 try {
                     withContext(Dispatchers.IO) { wizKeys.importHomeFile(uri) }
                     hasWizKey = true
-                    status = "WiZ 서명키를 이 휴대폰에 저장했어요."
+                    connectionStatus = "WiZ 연결 파일을 이 휴대폰에 저장했어요."
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                catch (_: Exception) { status = "WiZ 연결 파일을 읽지 못했어요. WiZ에서 내보낸 파일을 선택해 주세요." }
+                catch (_: Exception) { connectionStatus = "WiZ 연결 파일을 읽지 못했어요. WiZ에서 내보낸 파일을 선택해 주세요." }
                 finally { busy = false }
             }
         }
@@ -186,47 +175,60 @@ private fun SunriseScreen(
     var manualBrightness by rememberSaveable { mutableIntStateOf(30) }
     var lightPage by rememberSaveable { mutableStateOf<LightPlanPage?>(null) }
     var lightDetails by rememberSaveable { mutableStateOf(false) }
+    var sunriseStatus by rememberSaveable { mutableStateOf("") }
     var manualKelvin by rememberSaveable { mutableIntStateOf(2700) }
     var showGptLight by rememberSaveable { mutableStateOf(false) }
     var gptLightFailed by rememberSaveable { mutableStateOf(false) }
     val wake = rememberWakeReadback(context)
     val wakeCard = remember { BringIntoViewRequester() }
+    val bulbSettings = remember { BringIntoViewRequester() }
+    fun openBulbSettings() {
+        lightPage = null
+        lightDetails = true
+        scope.launch { bulbSettings.bringIntoView() }
+    }
     fun editPrimary() {
+        if (!editingWake) showWakeOptions = false
         editingWake = true
         wakeStatus = null
         scope.launch { wakeCard.bringIntoView() }
     }
+    LaunchedEffect(lighting, editWake) {
+        if (!lighting && editWake) {
+            editPrimary()
+            onWakeEditorOpened()
+        }
+    }
     val next = if (saved.enabled) wakeTimes(saved, wake.now, wake.zone) else null
     val reservation = wakeReservation(next, wake.canSchedule, wake.systemAlarm, context.packageName)
     val isLightRamping by SunriseService.isLightRamping.collectAsState()
-    val saveSettings: () -> Unit = save@{
-        if (saved.bulbIp != cfg.bulbIp) wakeLightStatus = null
-        val changedAlarm = saved.asWakeAlarm() != cfg.asWakeAlarm()
-        if (saved.hour != cfg.hour || saved.minute != cfg.minute || saved.durationMinutes != cfg.durationMinutes) {
-            val changed = runCatching { syncSleepLightEnd(context, cfg) }
+    fun saveSettings(updated: SunriseConfig, success: String, showResult: (String) -> Unit): Boolean {
+        if (saved.bulbIp != updated.bulbIp) wakeLightStatus = null
+        val changedAlarm = saved.asWakeAlarm() != updated.asWakeAlarm()
+        if (saved.hour != updated.hour || saved.minute != updated.minute || saved.durationMinutes != updated.durationMinutes) {
+            val changed = runCatching { syncSleepLightEnd(context, updated) }
             if (changed.isFailure) {
-                wakeStatus = changed.exceptionOrNull()?.message ?: "취침 조명 시간표를 확인해 주세요."
-                status = wakeStatus.orEmpty()
-                return@save
+                showResult(changed.exceptionOrNull()?.message ?: "취침 조명 시간표를 확인해 주세요.")
+                return false
             }
         }
-        ConfigStore.save(context, cfg)
+        ConfigStore.save(context, updated)
         runCatching { LightPlanAlarm.schedule(context) }
         if (changedAlarm) runCatching { ExtraWakeScheduler.cancelDelay(context, PRIMARY_WAKE) }
         saved = ConfigStore.load(context)
-        cfg = saved
-        editingWake = false
-        if (saved.enabled && !AlarmScheduler.canSchedule(context)) {
-            wakeStatus = "설정을 저장했어요. 알람 권한을 허용하면 예약할 수 있어요."
+        val message = if (saved.enabled && !AlarmScheduler.canSchedule(context)) {
+            "설정을 저장했어요. 알람 권한을 허용하면 예약할 수 있어요."
         } else {
-            wakeStatus = try {
+            try {
                 AlarmScheduler.schedule(context, allowLateSunrise = true)
-                if (saved.enabled) "기상 설정을 저장했어요." else "자동 기상을 껐어요."
+                success
             } catch (_: Exception) {
                 "설정을 저장했어요. 예약을 다시 시도해 주세요."
             }
         }
         wake.refresh()
+        showResult(message)
+        return true
     }
     fun updatePrimary(updated: SunriseConfig, success: String) {
         ConfigStore.save(context, updated)
@@ -246,22 +248,43 @@ private fun SunriseScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (!lighting) {
-            MiruGlassPanel {
-                Text("알람", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
-            }
+            Text("알람", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
             MiruGlassPanel(modifier = Modifier.bringIntoViewRequester(wakeCard)) {
                     Text("다음 기상", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(next?.let { formatWake(it.ringAt, wake.zone) } ?: "자동 기상 꺼짐",
+                    Text(next?.let { formatWake(it.ringAt, wake.zone) } ?: "기상 알람 꺼짐",
                         style = MaterialTheme.typography.headlineMedium)
                     Text(when (reservation) {
-                        WakeReservation.OFF -> "자동 기상을 켜면 소리 알람을 예약할 수 있어요."
-                        WakeReservation.PERMISSION_REQUIRED -> "알람 및 리마인더 권한이 필요해요."
-                        WakeReservation.CONFIRMED -> "Android에서 미루 소리 알람 예약을 확인했어요."
-                        WakeReservation.OTHER_ALARM_FIRST -> "Android에 다른 알람이 먼저 표시돼 기본 기상 예약은 여기서 확인할 수 없어요."
-                        WakeReservation.UNCONFIRMED -> "Android에서 미루 소리 알람 예약을 확인하지 못했어요."
+                        WakeReservation.OFF -> "기상 시간을 정하고 알람을 켜면 예약할 수 있어요."
+                        WakeReservation.PERMISSION_REQUIRED -> "휴대폰에서 미루의 알람 예약을 허용해 주세요."
+                        WakeReservation.CONFIRMED -> "휴대폰에 소리 알람이 예약됐어요."
+                        WakeReservation.OTHER_ALARM_FIRST -> "휴대폰에 다른 알람이 먼저 표시돼 미루 예약을 확인할 수 없어요."
+                        WakeReservation.UNCONFIRMED -> "휴대폰에서 예약을 확인하지 못했어요. 아래에서 다시 예약해 주세요."
                     }, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         style = MaterialTheme.typography.bodyMedium)
-                    if (next != null) {
+                    if (!editingWake) {
+                        when (reservation) {
+                            WakeReservation.PERMISSION_REQUIRED -> {
+                                Button(onClick = onExactAlarmPermission, modifier = Modifier.heightIn(min = 48.dp)) {
+                                    Text("알람 권한 열기")
+                                }
+                                TextButton(onClick = ::editPrimary) { Text("기상 알람 변경") }
+                            }
+                            WakeReservation.UNCONFIRMED -> {
+                                Button(enabled = !busy, modifier = Modifier.heightIn(min = 48.dp), onClick = {
+                                    wakeStatus = runCatching { AlarmScheduler.schedule(context) }.fold(
+                                        { "예약을 다시 요청했어요. 위에서 결과를 확인해 주세요." },
+                                        { "예약하지 못했어요. 알람 권한을 확인해 주세요." },
+                                    )
+                                    wake.refresh()
+                                }) { Text("저장된 설정으로 다시 예약") }
+                                TextButton(onClick = ::editPrimary) { Text("기상 알람 변경") }
+                            }
+                            else -> Button(onClick = ::editPrimary, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Text(if (next == null) "기상 알람 설정" else "기상 알람 변경")
+                            }
+                        }
+                    }
+                    if (next != null && !editingWake) {
                         Text(when {
                             saved.bulbIp.isBlank() -> "일출 조명 · 전구 연결 설정 필요"
                             next.sunriseAt > wake.now -> "일출 시작 · ${formatWake(next.sunriseAt, wake.zone)} · ${saved.durationMinutes}분"
@@ -320,20 +343,7 @@ private fun SunriseScreen(
                             }) { Text("알림 권한 확인") }
                         }
                     }
-                    if (reservation == WakeReservation.PERMISSION_REQUIRED) {
-                        OutlinedButton(onClick = onExactAlarmPermission) { Text("알람 권한 열기") }
-                    }
-                    if (reservation == WakeReservation.UNCONFIRMED) {
-                        OutlinedButton(enabled = !busy, onClick = {
-                            wakeStatus = runCatching { AlarmScheduler.schedule(context) }.fold(
-                                { "예약 상태를 다시 확인했어요." }, { "예약하지 못했어요. 알람 권한을 확인해 주세요." },
-                            )
-                            wake.refresh()
-                        }) { Text("저장된 설정으로 다시 예약") }
-                    }
-                    if (!editingWake) {
-                        Button(onClick = ::editPrimary) { Text("기상 편집") }
-                    } else {
+                    if (editingWake) {
                         HorizontalDivider()
                         MiruTextField(cfg.wakeName, { cfg = cfg.copy(wakeName = it.take(40)) }, "알람 이름")
                         OutlinedButton(onClick = {
@@ -341,9 +351,9 @@ private fun SunriseScreen(
                                 cfg.hour, cfg.minute, true).show()
                         }) { Text("기상 시각 ${"%02d:%02d".format(cfg.hour, cfg.minute)} 변경") }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("자동 기상", Modifier.weight(1f))
+                            Text("기상 알람 켜기", Modifier.weight(1f))
                             Switch(cfg.enabled, onCheckedChange = { cfg = cfg.copy(enabled = it) },
-                                modifier = Modifier.semantics { contentDescription = "자동 기상" })
+                                modifier = Modifier.semantics { contentDescription = "기상 알람 켜기" })
                         }
                         Text("반복 요일")
                         WakeDayPicker(cfg.asWakeAlarm().days) { cfg = cfg.copy(wakeDays = it, weekdaysOnly = it == WEEKDAYS) }
@@ -352,43 +362,48 @@ private fun SunriseScreen(
                             Text("저장 후 소리 알람 예정 · ${formatWake(proposed.ringAt, wake.zone)}",
                                 style = MaterialTheme.typography.bodyMedium)
                         }
-                        Text("일출 조명 · 기상 ${cfg.durationMinutes}분 전", style = MaterialTheme.typography.labelLarge)
-                        Text("조명을 몇 분에 걸쳐 밝힐지 정해요.", style = MaterialTheme.typography.bodySmall)
-                        @OptIn(ExperimentalLayoutApi::class)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            for (minutes in listOf(30, 50)) {
-                                FilterChip(selected = cfg.durationMinutes == minutes,
-                                    onClick = { cfg = cfg.copy(durationMinutes = minutes) },
-                                    label = { Text("${minutes}분") })
+                        OutlinedButton(onClick = { showWakeOptions = !showWakeOptions }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (showWakeOptions) "소리·진동·일출 설정 접기" else "소리·진동·일출 설정 열기")
+                        }
+                        if (showWakeOptions) {
+                            Text("일출 조명 · 기상 ${cfg.durationMinutes}분 전", style = MaterialTheme.typography.labelLarge)
+                            Text("조명을 몇 분에 걸쳐 밝힐지 정해요.", style = MaterialTheme.typography.bodySmall)
+                            @OptIn(ExperimentalLayoutApi::class)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                for (minutes in listOf(30, 50)) {
+                                    FilterChip(selected = cfg.durationMinutes == minutes,
+                                        onClick = { cfg = cfg.copy(durationMinutes = minutes) },
+                                        label = { Text("${minutes}분") })
+                                }
                             }
+                            @OptIn(ExperimentalLayoutApi::class)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                MiruAction(enabled = cfg.durationMinutes > 5, onClick = {
+                                    cfg = cfg.copy(durationMinutes = (cfg.durationMinutes - 5).coerceAtLeast(5))
+                                }) { Text("5분 줄이기") }
+                                MiruAction(enabled = cfg.durationMinutes < 60, onClick = {
+                                    cfg = cfg.copy(durationMinutes = (cfg.durationMinutes + 5).coerceAtMost(60))
+                                }) { Text("5분 늘리기") }
+                            }
+                            Slider(cfg.durationMinutes.toFloat(), { cfg = cfg.copy(durationMinutes = it.toInt().coerceIn(5, 60)) },
+                                modifier = Modifier.semantics { contentDescription = "일출 조명 길이" }, valueRange = 5f..60f)
+                            if (cfg.enabled && cfg.bulbIp.isNotBlank()) {
+                                val proposed = wakeTimes(cfg, wake.now, wake.zone)
+                                Text(if (proposed.sunriseAt <= wake.now) "저장하면 가능한 남은 시간 동안 일출 조명을 시작해요."
+                                    else "저장 후 일출 시작 · ${formatWake(proposed.sunriseAt, wake.zone)}")
+                            }
+                            WakeBehaviorEditor(cfg.wakeBehavior) { cfg = cfg.copy(wakeBehavior = it) }
+                            PriorityWakeSettings(cfg, onChange = { cfg = it }, onExactAlarmPermission = onExactAlarmPermission,
+                                onNotifications = onNotifications)
                         }
-                        @OptIn(ExperimentalLayoutApi::class)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MiruAction(enabled = cfg.durationMinutes > 5, onClick = {
-                                cfg = cfg.copy(durationMinutes = (cfg.durationMinutes - 5).coerceAtLeast(5))
-                            }) { Text("5분 줄이기") }
-                            MiruAction(enabled = cfg.durationMinutes < 60, onClick = {
-                                cfg = cfg.copy(durationMinutes = (cfg.durationMinutes + 5).coerceAtMost(60))
-                            }) { Text("5분 늘리기") }
-                        }
-                        Slider(cfg.durationMinutes.toFloat(), { cfg = cfg.copy(durationMinutes = it.toInt().coerceIn(5, 60)) },
-                            modifier = Modifier.semantics { contentDescription = "일출 조명 길이" }, valueRange = 5f..60f)
-                        if (cfg.enabled && cfg.bulbIp.isNotBlank()) {
-                            val proposed = wakeTimes(cfg, wake.now, wake.zone)
-                            Text(if (proposed.sunriseAt <= wake.now) "저장하면 가능한 남은 시간 동안 일출 조명을 시작해요."
-                                else "저장 후 일출 시작 · ${formatWake(proposed.sunriseAt, wake.zone)}")
-                        }
-                        WakeBehaviorEditor(cfg.wakeBehavior) { cfg = cfg.copy(wakeBehavior = it) }
-                        PriorityWakeSettings(cfg, onChange = { cfg = it }, onExactAlarmPermission = onExactAlarmPermission,
-                            onNotifications = onNotifications)
-                        Button(onClick = saveSettings, enabled = !busy && cfg.wakeName.isNotBlank(),
-                            modifier = Modifier.fillMaxWidth()) { Text("기상 설정 저장") }
+                        Button(onClick = {
+                            if (saveSettings(saved.withWakeSettings(cfg), "기상 알람 설정을 저장했어요.") { wakeStatus = it }) {
+                                editingWake = false
+                            }
+                        }, enabled = !busy && cfg.wakeName.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth()) { Text("기상 알람 설정 저장") }
                         TextButton(onClick = {
-                            cfg = cfg.copy(hour = saved.hour, minute = saved.minute,
-                                weekdaysOnly = saved.weekdaysOnly, enabled = saved.enabled, wakeDays = saved.wakeDays,
-                                wakeName = saved.wakeName, wakeBehavior = saved.wakeBehavior,
-                                durationMinutes = saved.durationMinutes, persistentWake = saved.persistentWake,
-                                pulseLight = saved.pulseLight, wakeLimitMinutes = saved.wakeLimitMinutes)
+                            cfg = cfg.withWakeSettings(saved)
                             editingWake = false
                             wakeStatus = null
                         }) { Text("편집 취소") }
@@ -397,63 +412,54 @@ private fun SunriseScreen(
             }
             WakeAlarmList(saved.asWakeAlarm(), wake, onPrimaryEdit = ::editPrimary,
                 onPrimaryToggle = { enabled ->
-                    updatePrimary(saved.copy(enabled = enabled), if (enabled) "자동 기상을 켰어요." else "자동 기상을 껐어요.")
+                    updatePrimary(saved.copy(enabled = enabled), if (enabled) "기상 알람을 켰어요." else "기상 알람을 껐어요.")
                 },
                 onPrimarySkip = { date ->
                     updatePrimary(saved.copy(skipWake = date),
                         if (date == null) "건너뛰기를 취소했어요." else "다음 기상 한 번을 건너뛰어요.")
-                })
+                }, onExactAlarmPermission = onExactAlarmPermission)
             MiruGlassPanel {
-                WakeTools(showAd, hideAd, wake, onExactAlarmPermission, onNotifications,
+                WakeTools(wake, onExactAlarmPermission, onNotifications,
                     saved.bulbIp, wakeLightStatus)
                 MiruAction(onClick = openLighting) { Text("조명 설정으로 이동") }
             }
             } else {
-            MiruGlassPanel {
-                Text("조명", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
-                MiruAction(onClick = { lightPage = LightPlanPage.SCHEDULE }, modifier = Modifier.fillMaxWidth()) { Text("조명 시간표") }
-                MiruAction(onClick = { lightPage = LightPlanPage.MODES }, modifier = Modifier.fillMaxWidth()) { Text("조명 모드") }
-                MiruAction(onClick = { lightPage = LightPlanPage.SLEEP }, modifier = Modifier.fillMaxWidth()) { Text("취침·기상 조명") }
-                MiruAction(enabled = !busy && saved.bulbIp.isNotBlank(), onClick = {
-                    busy = true
-                    scope.launch {
-                        try { wizClient.switchOff(saved.bulbIp); status = "조명을 껐어요." }
-                        catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                        catch (e: Exception) { status = e.message ?: "전구를 끄지 못했어요." }
-                        finally { busy = false }
-                    }
-                }) { Text("지금 조명 끄기") }
-                if (saved.bulbIp.isBlank()) Text("아래에서 WiZ 전구를 먼저 연결해 주세요.")
-                if (status.isNotBlank()) Text(status, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            }
+            Text("조명", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
             lightPage?.let { page ->
-                LightPlanDialog(page, onClose = { lightPage = null }, onExactAlarmPermission) { updated ->
-                    updatePrimary(updated, "취침·기상 시간을 저장했어요.")
-                    cfg = updated
+                key(page) {
+                    LightPlanDialog(page, onClose = { lightPage = null }, onExactAlarmPermission,
+                        onOpenConnection = ::openBulbSettings, onOpenSchedule = { lightPage = LightPlanPage.SCHEDULE }) { updated ->
+                        updatePrimary(updated, "취침·기상 시간을 저장했어요.")
+                        cfg = updated
+                    }
                 }
             }
 
-            MiruGlassPanel {
+            if (saved.bulbIp.isNotBlank()) MiruGlassPanel {
             Text("지금 조명 조절", style = MaterialTheme.typography.titleMedium)
-            if (saved.bulbIp.isBlank()) Text("아래 전구 설정에서 주소를 저장하면 조명을 조절할 수 있어요.")
             Text("밝기 $manualBrightness%", style = MaterialTheme.typography.labelLarge)
             Slider(value = manualBrightness.toFloat(), onValueChange = { manualBrightness = it.toInt() },
                 enabled = !busy, valueRange = 10f..100f, steps = 17)
-            Text("색온도 $manualKelvin K", style = MaterialTheme.typography.labelLarge)
+            val lightTone = when {
+                manualKelvin <= 3000 -> "따뜻한 빛"
+                manualKelvin <= 4500 -> "중간 빛"
+                else -> "차가운 빛"
+            }
+            Text("빛 색 · $lightTone ($manualKelvin K)", style = MaterialTheme.typography.labelLarge)
             Slider(value = manualKelvin.toFloat(), onValueChange = { manualKelvin = it.toInt() },
                 enabled = !busy, valueRange = 2200f..6500f, steps = 42)
-            OutlinedButton(
+            Button(
                 enabled = !busy && saved.bulbIp.isNotBlank(),
                 onClick = {
                     busy = true
                     val ip = saved.bulbIp
                     val brightness = manualBrightness
                     val kelvin = manualKelvin
-                    status = "조명에 밝기와 색온도를 적용하는 중이에요."
+                    status = "조명에 밝기와 빛 색을 적용하는 중이에요."
                     scope.launch {
                         try {
                             val applied = wizClient.fadeWhiteLight(ip, brightness, kelvin, saved.fadeShape)
-                            status = "조명 확인 완료 · 밝기 $applied%, 색온도 $kelvin K"
+                            status = "조명 확인 완료 · 밝기 $applied%, 빛 색 $kelvin K"
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -462,13 +468,21 @@ private fun SunriseScreen(
                             busy = false
                         }
                     }
-                }, modifier = Modifier.fillMaxWidth(),
-            ) { Text("밝기·색온도 적용") }
-            Text("밝기와 색온도는 약 4초 동안 바뀌어요.", style = MaterialTheme.typography.bodySmall)
-            OutlinedButton(enabled = !busy && saved.bulbIp.isNotBlank(), onClick = {
-                gptLightFailed = false
-                showGptLight = true
-            }) { Text("ChatGPT 조명 제안") }
+                }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text("밝기와 빛 색 적용") }
+            OutlinedButton(enabled = !busy, onClick = {
+                busy = true
+                scope.launch {
+                    try { wizClient.switchOff(saved.bulbIp); status = "조명을 껐어요." }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) { status = e.message ?: "전구를 끄지 못했어요." }
+                    finally { busy = false }
+                }
+            }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("조명 끄기") }
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (status.isNotBlank()) Text(status, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
+
             if (showGptLight) {
                 GptDraftDialog(
                     title = "ChatGPT 조명 제안",
@@ -509,89 +523,133 @@ private fun SunriseScreen(
                 }
             }
 
+            val lightScheduleActions: @Composable () -> Unit = {
+                MiruGlassPanel {
+                    Text("시간표와 모드", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                    MiruAction(onClick = { lightPage = LightPlanPage.SCHEDULE }, modifier = Modifier.fillMaxWidth()) { Text("조명 시간표") }
+                    TextButton(onClick = { lightPage = LightPlanPage.SLEEP }, modifier = Modifier.heightIn(min = 48.dp)) { Text("취침·기상 조명") }
+                    TextButton(onClick = { lightPage = LightPlanPage.MODES }, modifier = Modifier.heightIn(min = 48.dp)) { Text("조명 모드") }
+                    if (saved.bulbIp.isNotBlank()) {
+                        TextButton(enabled = !busy, modifier = Modifier.heightIn(min = 48.dp), onClick = {
+                            gptLightFailed = false
+                            showGptLight = true
+                        }) { Text("ChatGPT 조명 제안") }
+                    }
+                }
             }
+            if (saved.bulbIp.isNotBlank()) lightScheduleActions()
 
-            MiruGlassPanel {
-            Text("전구 연결과 일출 조명", style = MaterialTheme.typography.titleLarge)
+            MiruGlassPanel(modifier = Modifier.bringIntoViewRequester(bulbSettings)) {
+            Text(if (saved.bulbIp.isBlank()) "WiZ 전구 연결하기" else "전구 연결",
+                style = MaterialTheme.typography.titleLarge)
             if (saved.bulbIp.isNotBlank()) {
-                MiruAction(onClick = { lightDetails = !lightDetails }) { Text(if (lightDetails) "설정 접기" else "전구 설정 열기") }
+                TextButton(onClick = { lightDetails = !lightDetails }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(if (lightDetails) "연결과 일출 설정 접기" else "연결과 일출 설정 열기")
+                }
             }
             if (lightDetails || saved.bulbIp.isBlank()) {
-            Text("일출이 끝날 때 밝기 ${cfg.maxBrightness}%", fontWeight = FontWeight.SemiBold)
-            Text("이 값은 전구 설정이에요. 방에서 느끼는 밝기는 전구 위치와 주변 조명에 따라 달라요.",
-                style = MaterialTheme.typography.bodySmall)
-            Slider(
-                value = cfg.maxBrightness.toFloat(),
-                onValueChange = { cfg = cfg.copy(maxBrightness = it.toInt().coerceIn(10, 100)) },
-                valueRange = 10f..100f,
-            )
-            FadeSettings(config = cfg, onChange = { cfg = it })
-
-            HorizontalDivider()
-            Text("WiZ 전구 연결", style = MaterialTheme.typography.titleMedium)
-            MiruTextField(cfg.bulbIp, { cfg = cfg.copy(bulbIp = it.trim()) }, "전구 주소 (예: 192.168.0.42)")
             Text(
-                "WiZ 앱의 로컬 통신을 켜고 휴대폰을 전구와 같은 Wi-Fi에 연결해 주세요.",
+                "WiZ 앱에서 로컬 통신을 켜고, 휴대폰을 전구와 같은 Wi-Fi에 연결해 주세요.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            MiruTextField(cfg.bulbIp, {
+                cfg = cfg.copy(bulbIp = it.trim())
+                connectionStatus = ""
+            }, "전구 주소 (예: 192.168.0.42)")
             Text(if (hasWizKey) "WiZ 연결 파일 등록됨" else "WiZ에서 연결을 제한한 경우에는 WiZ 연결 파일을 불러오세요.",
                 style = MaterialTheme.typography.bodySmall)
             OutlinedButton(enabled = !busy, onClick = {
                 importWizKey.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
             }) { Text(if (hasWizKey) "WiZ 연결 파일 다시 불러오기" else "WiZ 연결 파일 불러오기") }
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     enabled = !busy && cfg.bulbIp.isNotBlank(),
                     onClick = {
+                        val address = cfg.bulbIp
                         busy = true
+                        connectionStatus = "전구에 연결하는 중이에요."
                         scope.launch {
-                            status = try {
-                                val result = wizClient.getState(cfg.bulbIp)
-                                "WiZ 응답 확인: " + if (result.optBoolean("state")) "켜짐" else "꺼짐"
-                            } catch (e: Exception) {
-                                e.message ?: "연결 실패"
+                            try {
+                                val result = wizClient.getState(address)
+                                if (cfg.bulbIp == address) connectionStatus = when (result.opt("state")) {
+                                    true -> "전구에 연결했어요. 지금 켜져 있어요."
+                                    false -> "전구에 연결했어요. 지금 꺼져 있어요."
+                                    else -> "전구가 응답했지만 켜짐 상태를 확인하지 못했어요."
+                                }
+                            } catch (failure: kotlinx.coroutines.CancellationException) {
+                                throw failure
+                            } catch (failure: Exception) {
+                                if (cfg.bulbIp == address) connectionStatus = failure.message ?: "전구에 연결하지 못했어요."
+                            } finally {
+                                busy = false
                             }
-                            busy = false
                         }
                     },
-                    modifier = Modifier.weight(1f),
                 ) { Text("연결 확인") }
                 OutlinedButton(
                     enabled = !busy && cfg.bulbIp.isNotBlank(),
                     onClick = {
+                        val address = cfg.bulbIp
                         busy = true
+                        connectionStatus = "전구를 켜는 중이에요."
                         scope.launch {
-                            status = try {
-                                wizClient.adjustWhiteLight(cfg.bulbIp, 20, 2700)
-                                "조명을 20% 밝기로 설정했습니다."
-                            } catch (e: Exception) { e.message ?: "제어 실패" }
-                            busy = false
+                            try {
+                                wizClient.adjustWhiteLight(address, 20, 2700)
+                                if (cfg.bulbIp == address) connectionStatus = "조명을 20% 밝기로 켰어요."
+                            } catch (failure: kotlinx.coroutines.CancellationException) {
+                                throw failure
+                            } catch (failure: Exception) {
+                                if (cfg.bulbIp == address) connectionStatus = failure.message ?: "조명을 켜지 못했어요."
+                            } finally {
+                                busy = false
+                            }
                         }
                     },
-                    modifier = Modifier.weight(1f),
                 ) { Text("켜기 시험") }
             }
             Button(
-                onClick = { saveSettings(); status = wakeStatus.orEmpty() },
+                enabled = !busy && (cfg.bulbIp.isNotBlank() || saved.bulbIp.isNotBlank()),
+                onClick = { saveSettings(saved.copy(bulbIp = cfg.bulbIp), "전구 설정을 저장했어요.") { connectionStatus = it } },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-            ) { Text("전구·일출 설정 저장") }
+            ) { Text("전구 설정 저장") }
+            if (connectionStatus.isNotBlank()) Text(connectionStatus, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
+            }
+            if (saved.bulbIp.isBlank()) lightScheduleActions()
+            if (saved.bulbIp.isNotBlank() && lightDetails) MiruGlassPanel {
+            HorizontalDivider()
+            Text("일출 밝기와 변화", style = MaterialTheme.typography.titleMedium)
+            Text("일출이 끝날 때 밝기 ${cfg.maxBrightness}%", fontWeight = FontWeight.SemiBold)
+            Text("방에서 느끼는 밝기는 전구 위치와 주변 조명에 따라 달라요.", style = MaterialTheme.typography.bodySmall)
+            Slider(
+                value = cfg.maxBrightness.toFloat(),
+                onValueChange = { cfg = cfg.copy(maxBrightness = it.toInt().coerceIn(10, 100)) },
+                valueRange = 10f..100f,
+            )
+            FadeSettings(config = cfg, onChange = { cfg = it })
+            OutlinedButton(enabled = !busy, onClick = {
+                saveSettings(saved.withFadeSettings(cfg), "일출 설정을 저장했어요.") { sunriseStatus = it }
+            }) {
+                Text("일출 설정 저장")
+            }
 
             OutlinedButton(
                 onClick = {
-                    status = try {
-                        onPreview(cfg)
+                    sunriseStatus = try {
+                        onPreview(saved.withFadeSettings(cfg))
                         "45초 미리보기 뒤에 조명을 원래 상태로 돌려요."
                     } catch (e: Exception) { "미리보기 시작 실패: " + (e.message ?: "") }
                 },
-                enabled = cfg.bulbIp.isNotBlank(),
+                enabled = !busy,
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("45초 일출 미리보기") }
             TextButton(onClick = {
                 context.startService(Intent(context, SunriseService::class.java).setAction(SunriseService.STOP_LIGHT))
             }) { Text("실행 중인 일출 중지") }
-            }
-            MiruAction(onClick = openWakeSettings) { Text("알람에서 기상 시각 변경") }
+            if (sunriseStatus.isNotBlank()) Text(sunriseStatus, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            TextButton(onClick = openWakeSettings) { Text("알람에서 기상 시각 변경") }
             }
             }
             Spacer(Modifier.height(12.dp))

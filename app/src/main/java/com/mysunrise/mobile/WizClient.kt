@@ -191,7 +191,7 @@ internal class WizClient(context: Context, private val bindSocket: ((DatagramSoc
             val message = when {
                 failure.code == -32602 && !security.hasKey() ->
                     "전구가 제어 요청을 거절했어요. WiZ에서 연결을 제한한 경우에는 WiZ 연결 파일을 불러와 주세요."
-                else -> "전구가 제어 요청을 거절했어요. 선택한 조명과 WiZ 앱의 "
+                else -> "전구가 제어 요청을 거절했어요. 전구 모델이 선택한 조명 모드를 지원하는지 WiZ 앱에서 확인해 주세요."
             }
             throw IllegalStateException(message, failure)
         }

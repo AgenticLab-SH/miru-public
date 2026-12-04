@@ -120,7 +120,7 @@ internal fun planSeriesRangeChange(
     require(range.allows(last))
     val existing = members.mapTo(mutableSetOf()) { it.id }
     val removed = members.filter { row ->
-        !row.isSeriesException && row.start.toLocalDate() > last && row.checklist.none { it.done }
+        !row.isSeriesException && row.start.toLocalDate() > last && row.progress == null && row.checklist.none { it.done }
     }.mapTo(mutableSetOf()) { it.id }
     require(members.any { !it.isSeriesException && it.id !in removed }) { "Keep one common occurrence" }
     if (last <= range.last) return SeriesRangeChange(removed, emptyList())
@@ -136,6 +136,7 @@ internal fun planSeriesRangeChange(
         val end = start.plus(duration)
         selected.copy(id = id, start = start, end = end,
             checklist = selected.checklist.map { it.copy(done = false) },
+            progress = null, snoozedUntil = null, lastReminderAt = null,
             series = ScheduleOccurrence(seriesId, start, end, range = range.copy(last = last)))
     }
     return SeriesRangeChange(removed, added)
@@ -192,5 +193,5 @@ internal fun editSeriesMember(
         reminderMinutes = if (selected.reminderMinutes != edited.reminderMinutes) edited.reminderMinutes else row.reminderMinutes,
         checklist = if (row.id == selected.id) edited.checklist else row.checklist,
         series = series.copy(baseStart = start, baseEnd = end),
-    )
+    ).resetChangedReminder(row)
 }

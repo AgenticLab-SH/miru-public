@@ -45,6 +45,7 @@ internal fun rememberPhoneCalendarRevision(enabled: Boolean): Int {
             false
         }
         if (enabled) {
+            revision++
             owner.lifecycle.addObserver(lifecycle)
         }
         onDispose {
@@ -88,12 +89,13 @@ internal fun linkedCalendarWindow(first: LocalDate, last: LocalDate, enabled: Bo
     var window by remember(first, last, enabled, zone) { mutableStateOf(LinkedCalendarWindow(loading = enabled)) }
     LaunchedEffect(context, first, last, enabled, revision, zone) {
         if (!enabled) return@LaunchedEffect
+        window = window.copy(issue = null, loading = true)
         window = try {
             LinkedCalendarWindow(withContext(Dispatchers.IO) { phoneCalendarEvents(context.contentResolver, first, last, zone) })
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: SecurityException) {
-            LinkedCalendarWindow(issue = "캘린더 읽기 권한이 꺼져 있어요. 일정 도구에서 다시 연결해 주세요.")
+            LinkedCalendarWindow(issue = "캘린더 읽기 권한이 꺼져 있어요. 오늘 → 휴대폰 캘린더에서 다시 연결해 주세요.")
         } catch (_: Exception) {
             LinkedCalendarWindow(window.events, "휴대폰 캘린더를 갱신하지 못했어요. 앱을 다시 열면 재시도해요.")
         }

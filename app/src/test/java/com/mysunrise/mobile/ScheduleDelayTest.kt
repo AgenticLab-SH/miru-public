@@ -36,6 +36,24 @@ class ScheduleDelayTest {
         assertNull(suggestScheduleDelay(event, 25, listOf(event, fixed), listOf(routine)))
     }
 
+    @Test fun missedEventUsesTimeFromNowAndKeepsTheRestOfThePlan() {
+        val missed = event.copy(start = start.minusHours(2), end = start.minusMinutes(90))
+        val now = start.withSecond(20)
+        val routine = Routine("routine", "휴식", start.plusMinutes(15).toLocalTime(), start.plusMinutes(30).toLocalTime())
+        val suggested = checkNotNull(suggestScheduleDelay(missed, 5, listOf(missed), listOf(routine), now))
+        assertEquals(start.plusMinutes(30), suggested.start)
+        assertEquals(start.plusHours(1), suggested.end)
+
+        val store = DatedScheduleStore(folder.root.toPath().resolve("missed.json"))
+        store.save(missed)
+        val move = ScheduleMove(missed, suggested)
+        store.applyMoves(listOf(move))
+        assertEquals(suggested, store.read().single())
+        store.undoMoves(listOf(move))
+        assertEquals(missed, store.read().single())
+        assertNull(suggestScheduleDelay(missed, 5, listOf(missed), now = start.toLocalDate().plusDays(1).atStartOfDay()))
+    }
+
     @Test fun cascadeMovesTheCollisionChainAndUndoesTogether() {
         val second = event.copy(id = "second", start = event.end, end = event.end.plusMinutes(15))
         val fixed = event.copy(id = "fixed", fixed = true, start = second.end.plusMinutes(15), end = second.end.plusHours(1))

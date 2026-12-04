@@ -19,6 +19,7 @@ internal fun RoutineReviewDialog(
     haptic: Boolean,
     reducedMotion: Boolean,
     restDays: Set<LocalDate>,
+    scheduleExecution: ScheduleExecution?,
     onRestDay: (LocalDate) -> Unit,
     onSuggestion: (Routine) -> Unit,
     onHaptic: (Boolean) -> Unit,
@@ -31,13 +32,16 @@ internal fun RoutineReviewDialog(
     val done = review.completed
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("루틴 돌아보기") },
+        title = { Text("루틴 기록 보기") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("${days.first()} ~ ${days.last()}")
                 if (possible > 0) Text("완료 $done/${possible}회 · ${100 * done / possible}%")
                 else Text("아직 완료한 루틴 기록이 없어요.")
                 Text("휴식일은 완료율 계산에서 빼고, 이미 체크한 기록은 보관해요.", style = MaterialTheme.typography.bodySmall)
+                if (scheduleExecution != null && scheduleExecution.elapsed > 0) {
+                    Text("지난 일정 ${scheduleExecution.elapsed}건 중 ${scheduleExecution.completed}건 완료 표시")
+                }
                 for (day in days) {
                     val count = routines.count { day in it.completedDates }
                     val label = "${day.monthValue}월 ${day.dayOfMonth}일"

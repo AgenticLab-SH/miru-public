@@ -50,25 +50,25 @@ private fun dayLabel(alarm: WakeAlarm): String = when {
 }
 
 @Composable
-internal fun TodayWakeCard(open: () -> Unit) {
+internal fun TodayWakeCard(open: (edit: Boolean) -> Unit) {
     val context = LocalContext.current
     val wake = rememberWakeReadback(context)
     val primary = ConfigStore.load(context).asWakeAlarm()
     val earliest = nextWakeForUi(context, primary, wake.now, wake.zone)
-    MiruGlassPanel {
-            Text("다음 기상", style = MaterialTheme.typography.titleMedium)
-            if (earliest == null) Text("예정된 기상 알람이 없어요.")
-            else {
-                Text(formatWake(earliest.second, wake.zone), style = MaterialTheme.typography.headlineSmall)
-                Text(earliest.first.name)
-                Text(when {
-                    !wake.canSchedule -> "정확한 알람 권한 필요"
-                    wake.systemAlarm?.at == earliest.second && wake.systemAlarm.owner == context.packageName &&
-                        wake.systemAlarm.id == earliest.first.id -> "Android 예약 확인"
-                    else -> "저장된 기상 시각"
-                }, style = MaterialTheme.typography.bodyMedium)
-            }
-            MiruAction(onClick = open) { Text("기상 알람 보기") }
+    Surface(onClick = { open(earliest == null) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(if (earliest == null) "기상 알람 설정" else "다음 기상 · ${formatWake(earliest.second, wake.zone)}",
+                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.tertiary)
+            if (earliest == null) return@Column
+            val registered = wake.systemAlarm?.at == earliest.second &&
+                wake.systemAlarm.owner == context.packageName && wake.systemAlarm.id == earliest.first.id
+            Text(when {
+                !wake.canSchedule -> "정확한 알람 권한 필요"
+                registered -> "${earliest.first.name} · 휴대폰에 예약됨"
+                else -> "${earliest.first.name} · 예약 확인 필요"
+            }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
@@ -85,7 +85,7 @@ internal fun nextWakeForUi(context: Context, primary: WakeAlarm, now: Long, zone
 @Composable
 internal fun WakeAlarmList(
     primary: WakeAlarm, wake: WakeReadback, onPrimaryEdit: () -> Unit, onPrimaryToggle: (Boolean) -> Unit,
-    onPrimarySkip: (LocalDate?) -> Unit,
+    onPrimarySkip: (LocalDate?) -> Unit, onExactAlarmPermission: () -> Unit,
 ) {
     val context = LocalContext.current
     val store = remember(context) { WakeAlarmStore(context) }
@@ -113,6 +113,12 @@ internal fun WakeAlarmList(
         wake.refresh()
     }
     Text("알람 목록", style = MaterialTheme.typography.titleLarge)
+    if (current != null) {
+        MiruAction(onClick = { newInGroup = null; editing = "" }, enabled = current.size < 32) {
+            Text("알람 추가")
+        }
+        if (current.size >= 32) Text("알람은 최대 32개까지 추가할 수 있어요.")
+    }
     val primaryNext = primary.nextAt(wake.now, wake.zone)
     val delayed = runCatching { store.delays() }.getOrDefault(emptyList()).filter { it.at > wake.now }.associateBy { it.id }
     WakeListRow(primary, primaryNext, delayed[primary.id], wake, onPrimaryEdit, onPrimaryToggle, {
@@ -124,10 +130,6 @@ internal fun WakeAlarmList(
         Text("저장된 추가 알람을 열 수 없어요.")
         TextButton(onClick = { rows = runCatching { store.alarms() }.getOrNull() }) { Text("다시 읽기") }
     } else {
-        MiruAction(onClick = { newInGroup = null; editing = "" }, enabled = current.size < 32) {
-            Text("알람·그룹 추가")
-        }
-        if (current.size >= 32) Text("알람은 최대 32개까지 추가할 수 있어요.")
         val groups = current.filter { it.group.isNotBlank() }.groupBy { it.group }.toSortedMap()
         groups.forEach { (name, alarms) ->
             MiruGlassPanel(onClick = { activeGroup = name }) {
@@ -201,7 +203,8 @@ internal fun WakeAlarmList(
                 status = "알람을 삭제했어요."
                 wake.refresh()
             } else status = "알람을 삭제하지 못했어요. 다시 확인해 주세요."
-        }.takeIf { id.isNotEmpty() }, onClose = { editing = null }, status = status)
+        }.takeIf { id.isNotEmpty() }, onClose = { editing = null }, onExactAlarmPermission = onExactAlarmPermission,
+            isNew = id.isEmpty(), status = status)
     }
 }
 
@@ -243,7 +246,8 @@ private fun WakeListRow(
 @Composable
 private fun WakeAlarmEditor(
     initial: WakeAlarm, wake: WakeReadback, groups: List<String>, onSave: (WakeAlarm) -> Unit,
-    onDelete: (() -> Unit)?, onClose: () -> Unit, status: String,
+    onDelete: (() -> Unit)?, onClose: () -> Unit, onExactAlarmPermission: () -> Unit,
+    isNew: Boolean, status: String,
 ) {
     val context = LocalContext.current
     var name by rememberSaveable { mutableStateOf(initial.name) }
@@ -255,19 +259,17 @@ private fun WakeAlarmEditor(
     var enabled by rememberSaveable { mutableStateOf(initial.enabled) }
     var behavior by rememberSaveable { mutableStateOf(initial.behavior) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    var showBehavior by rememberSaveable { mutableStateOf(false) }
+    var showGroup by rememberSaveable { mutableStateOf(false) }
     val draft = initial.copy(name = name.trim(), hour = hour, minute = minute, days = days,
         date = date?.let(LocalDate::parse), enabled = enabled, behavior = behavior, group = group.trim())
     val nowDate = Instant.ofEpochMilli(wake.now).atZone(wake.zone).toLocalDate()
-    AlertDialog(onDismissRequest = onClose, title = { Text("소리 알람 편집") }, text = {
+    AlertDialog(onDismissRequest = onClose, title = { Text(if (isNew) "알람 추가" else "알람 편집") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            MiruTextField(name, { name = it.take(40) }, "알람 이름")
-            MiruTextField(group, { group = it.take(28) }, "그룹 이름 · 선택")
-            if (groups.isNotEmpty()) WakeOption("기존 그룹", group.takeIf { it in groups }.orEmpty(),
-                listOf("") + groups, { it.ifBlank { "그룹 없음" } }) { group = it }
-            Text("같은 그룹 이름을 쓰면 알람을 한꺼번에 켜고 끌 수 있어요.", style = MaterialTheme.typography.bodySmall)
             OutlinedButton(onClick = {
                 TimePickerDialog(context, { _, h, m -> hour = h; minute = m }, hour, minute, true).show()
             }) { Text("시각 %02d:%02d 변경".format(hour, minute)) }
+            MiruTextField(name, { name = it.take(40) }, "알람 이름")
             WakeOption("반복", if (date == null) "요일 반복" else "한 번",
                 listOf("요일 반복", "한 번"), { it }) {
                 date = if (it == "한 번") nowDate.toString() else null
@@ -285,7 +287,23 @@ private fun WakeAlarmEditor(
             }
             val scheduled = draft.nextAt(wake.now, wake.zone)
             if (enabled) Text(scheduled?.let { "다음 예정 · ${formatWake(it, wake.zone)}" } ?: "미래 날짜나 시각을 선택해 주세요.")
-            WakeBehaviorEditor(behavior) { behavior = it }
+            if (enabled && !wake.canSchedule) {
+                Text("설정을 저장할 수 있어요. 지정한 시각에 울리려면 알람 권한을 허용해 주세요.")
+                TextButton(onClick = onExactAlarmPermission) { Text("알람 권한 열기") }
+            }
+            OutlinedButton(onClick = { showBehavior = !showBehavior }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (showBehavior) "소리·진동 접기" else "${behavior.tone.label} · 소리·진동 설정")
+            }
+            if (showBehavior) WakeBehaviorEditor(behavior) { behavior = it }
+            OutlinedButton(onClick = { showGroup = !showGroup }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (showGroup) "그룹 접기" else group.ifBlank { "그룹 설정" })
+            }
+            if (showGroup) {
+                MiruTextField(group, { group = it.take(28) }, "그룹 이름 · 선택")
+                if (groups.isNotEmpty()) WakeOption("기존 그룹", group.takeIf { it in groups }.orEmpty(),
+                    listOf("") + groups, { it.ifBlank { "그룹 없음" } }) { group = it }
+                Text("같은 그룹의 알람을 한꺼번에 켜거나 끌 수 있어요.", style = MaterialTheme.typography.bodySmall)
+            }
             if (onDelete != null) TextButton(onClick = { confirmDelete = true }) { Text("이 알람 삭제") }
             if (status.isNotBlank()) Text(status, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
@@ -314,13 +332,16 @@ internal fun WakeDayPicker(days: Int, onChange: (Int) -> Unit) {
 }
 
 @Composable
-internal fun <T> WakeOption(title: String, selected: T, options: List<T>, label: (T) -> String, onChange: (T) -> Unit) {
+internal fun <T> WakeOption(
+    title: String, selected: T, options: List<T>, label: (T) -> String,
+    enabled: Boolean = true, onChange: (T) -> Unit,
+) {
     var expanded by remember { mutableStateOf(false) }
     Column {
         Text(title, style = MaterialTheme.typography.labelLarge)
         Box {
-            MiruAction(onClick = { expanded = true }) { Text(label(selected)) }
-            DropdownMenu(expanded, { expanded = false }) {
+            MiruAction(onClick = { expanded = true }, enabled = enabled) { Text(label(selected)) }
+            DropdownMenu(expanded && enabled, { expanded = false }) {
                 for (option in options) DropdownMenuItem(text = { Text(label(option)) }, onClick = {
                     expanded = false
                     onChange(option)
@@ -385,11 +406,11 @@ internal fun WakeBehaviorEditor(behavior: WakeBehavior, onChange: (WakeBehavior)
 }
 
 @Composable
-internal fun WakeTools(showAd: Boolean, hideAd: () -> Unit, wake: WakeReadback, exact: () -> Unit, notifications: () -> Unit,
+internal fun WakeTools(wake: WakeReadback, exact: () -> Unit, notifications: () -> Unit,
     bulbAddress: String, lightStatus: String?) {
     var dialog by rememberSaveable { mutableStateOf<String?>(null) }
     if (dialog == "ready") WakeReadiness(wake, exact, notifications, bulbAddress, lightStatus) { dialog = null }
-    if (dialog == "report") WeeklyWakeReport(showAd, hideAd) { dialog = null }
+    if (dialog == "report") WeeklyWakeReport { dialog = null }
     Text("알람 점검과 기록", style = MaterialTheme.typography.titleLarge)
     MiruAction(onClick = { dialog = "ready" }) { Text("알람 권한·소리 점검") }
     MiruAction(onClick = { dialog = "report" }) { Text("주간 기상 기록") }
@@ -455,13 +476,13 @@ private fun WakeReadiness(wake: WakeReadback, exact: () -> Unit, notifications: 
         }
     }, confirmButton = { TextButton(onClick = close) { Text("닫기") } })
 }
-
 @Composable
-private fun WeeklyWakeReport(showAd: Boolean, hideAd: () -> Unit, close: () -> Unit) {
+private fun WeeklyWakeReport(close: () -> Unit) {
     val context = LocalContext.current
     var week by rememberSaveable { mutableIntStateOf(0) }
     val monday = LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).plusWeeks(week.toLong())
     val records = runCatching { WakeAlarmStore(context).records() }.getOrNull()
+    val sunrise = runCatching { SunriseOutcomeStore(context).latest() }
     val rows = records?.forWakeWeek(monday).orEmpty()
     val complete = rows.filter { it.finishedAt != null }
     AlertDialog(onDismissRequest = close, title = { Text("주간 기상 기록") }, text = {
@@ -471,10 +492,20 @@ private fun WeeklyWakeReport(showAd: Boolean, hideAd: () -> Unit, close: () -> U
                 TextButton(onClick = { week-- }) { Text("지난 주") }
                 TextButton(enabled = week < 0, onClick = { week++ }) { Text("다음 주") }
             }
+            if (week == 0) {
+                Text("최근 일출 조명", style = MaterialTheme.typography.titleMedium)
+                val outcome = sunrise.getOrNull()
+                if (outcome != null) {
+                    Text(formatWake(outcome.observedAt, ZoneId.systemDefault()))
+                    Text(outcome.result.label)
+                } else {
+                    Text(if (sunrise.isFailure) "일출 기록을 읽지 못했어요." else "저장된 일출 결과가 아직 없어요.")
+                }
+            }
             if (records == null) Text("기상 기록을 열지 못했어요.")
             else if (rows.isEmpty()) Text("이번 주에 기록된 기상 알람이 없어요.")
             else {
-                Text("Android에서 받은 알람 ${rows.size}건")
+                Text("Android가 전달한 알람 ${rows.size}건")
                 Text("사용자가 종료한 알람 ${complete.size}건")
                 if (complete.isNotEmpty()) {
                     val minutes = complete.map { ((checkNotNull(it.finishedAt) - it.at).coerceAtLeast(0)) / 60000.0 }.average()
@@ -494,18 +525,6 @@ private fun WeeklyWakeReport(showAd: Boolean, hideAd: () -> Unit, close: () -> U
                     }
                 }
             }
-            if (showAd) SampleWakeAd(hideAd)
         }
     }, confirmButton = { TextButton(onClick = close) { Text("닫기") } })
-}
-
-@Composable
-internal fun SampleWakeAd(hide: () -> Unit) {
-    OutlinedCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp)) {
-            Text("광고 · 미리보기", style = MaterialTheme.typography.labelLarge)
-            Text("샘플 카드", style = MaterialTheme.typography.bodyMedium)
-            TextButton(onClick = hide) { Text("샘플 광고 숨기기") }
-        }
-    }
 }

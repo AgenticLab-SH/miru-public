@@ -63,6 +63,22 @@ class WakeAlarmsTest {
         assertNull(RingWake(alarm.copy(behavior = WakeBehavior()), start).snoozeAt(start))
     }
 
+    @Test fun refreshRecoversAnOverdueSnoozeWithoutChangingItsOccurrenceOrCount() {
+        val start = at("2026-12-04T23:58")
+        val scheduled = at("2026-12-05T00:03")
+        val delay = WakeDelay(PRIMARY_WAKE, scheduled, start, 2)
+
+        assertEquals(scheduled, delay.triggerOnRefresh(scheduled - 1))
+        assertEquals(scheduled, delay.triggerOnRefresh(scheduled))
+        val reopenedAt = at("2026-12-05T00:06")
+        assertEquals(reopenedAt, delay.triggerOnRefresh(reopenedAt))
+        assertEquals(at("2026-12-05T00:13"), delay.triggerOnRefresh(at("2026-12-05T00:13")))
+        assertNull(delay.triggerOnRefresh(at("2026-12-05T00:13") + 1))
+        assertEquals(scheduled, delay.at)
+        assertEquals(start, delay.occurrence)
+        assertEquals(2, delay.count)
+    }
+
     @Test fun mathChoicesHaveOneCorrectAnswerAndRecreateAfterRotation() {
         val seed = 1796078700000L
         for (index in 0..2) {

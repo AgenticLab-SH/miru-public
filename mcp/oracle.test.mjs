@@ -40,6 +40,13 @@ test('phone → MCP → proposal → phone survives a restart and rejects confli
   const catalog = await (await modern('tools/list')).json();
   assert.equal(catalog.result.resultType, 'complete');
   assert.equal(catalog.result.tools.length, 3);
+  for (const name of ['miru_preview_schedule', 'miru_send_schedule_proposal']) {
+    const { inputSchema } = catalog.result.tools.find(tool => tool.name === name);
+    assert.deepEqual(inputSchema.properties.start, inputSchema.properties.end);
+    assert.equal(inputSchema.properties.end.type, 'string');
+    assert.ok(!JSON.stringify(inputSchema).includes('"$ref"'));
+    assert.equal(inputSchema.properties.title.maxLength, 80);
+  }
   const fixed = { id: 'fixed', title: '고정 일정', start: '2026-12-03T23:50',
     end: '2026-12-04T00:10', fixed: true };
   const snapshot = { version: 1, zone: 'Asia/Seoul', exportedAt: new Date().toISOString(), schedules: [fixed] };
@@ -58,6 +65,8 @@ test('phone → MCP → proposal → phone survives a restart and rejects confli
   assert.deepEqual((await call('miru_list_schedules', { date })).schedules, [fixed]);
   assert.equal((await call('miru_preview_schedule', { id: fixed.id, date, start: '09:00', end: '09:20' })).reason, 'fixed_schedule');
   const args = { title: '연결 시험', date, start: '09:00', end: '09:20' };
+  assert.equal((await client.callTool({ name: 'miru_send_schedule_proposal',
+    arguments: { ...args, title: '연결\u0001시험' } })).isError, true);
   const first = await call('miru_send_schedule_proposal', args);
   assert.equal(first.decision, 'pending');
   assert.equal((await call('miru_send_schedule_proposal', args)).id, first.id);

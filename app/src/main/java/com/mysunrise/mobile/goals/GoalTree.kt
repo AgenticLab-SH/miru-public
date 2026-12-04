@@ -53,6 +53,7 @@ internal class GoalTree(input: List<GoalNode>) {
         require(visited.size == nodes.size) // cycles / disconnected components
     }
     fun snapshot(): List<GoalNode> = nodes.toList()
+    fun action(id: String): GoalNode? = byId[id]?.takeIf { children[it.id].isNullOrEmpty() }
     fun childrenOf(id: String): List<GoalNode> { require(id in byId); return children[id].orEmpty().toList() }
     fun canAddChild(id: String): Boolean {
         var parent = requireNotNull(byId[id]).parentId
@@ -71,6 +72,14 @@ internal class GoalTree(input: List<GoalNode>) {
         return actions(requireNotNull(byId[id])).average()
     }
     fun percent(id: String): Int = privateProgress(id).roundToInt()
+    fun nextAction(): GoalNode? {
+        fun firstOpen(node: GoalNode): GoalNode? {
+            val branches = children[node.id].orEmpty()
+            if (branches.isEmpty()) return node.takeIf { it.ownProgress < 100 }
+            return branches.firstNotNullOfOrNull(::firstOpen)
+        }
+        return firstOpen(root)
+    }
     fun update(node: GoalNode): GoalTree {
         require(node.id in byId)
         return GoalTree(nodes.map { if (it.id == node.id) node else it })
@@ -85,9 +94,14 @@ internal class GoalTree(input: List<GoalNode>) {
         fun walk(key: String) { removed.add(key); children[key].orEmpty().forEach { walk(it.id) } }
         walk(id); return GoalTree(nodes.filterNot { it.id in removed })
     }
+    fun hiddenShareAncestor(id: String): GoalNode? =
+        generateSequence(byId.getValue(id).parentId) { byId.getValue(it).parentId }
+            .map(byId::getValue).lastOrNull { it.share.visibility == Visibility.HIDDEN }
+
     fun publicProjection(): List<PublicGoal> = nodes.mapNotNull { node ->
         val s = node.share
-        if (s.visibility == Visibility.HIDDEN) null else PublicGoal(requireNotNull(s.progress), s.title)
+        if (s.visibility == Visibility.HIDDEN || hiddenShareAncestor(node.id) != null) null
+        else PublicGoal(requireNotNull(s.progress), s.title)
     }.sortedWith(compareBy<PublicGoal> { it.title ?: "" }.thenBy { it.progress })
     fun anonymousExport(): List<Int> = publicProjection().map { it.progress }.sorted()
     fun publicJson(): String = publicProjection().joinToString(",", "{\"items\":[", "]}") { item ->

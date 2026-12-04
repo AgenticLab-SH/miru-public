@@ -11,9 +11,9 @@ internal fun parseScheduleProposal(text: String, current: DatedSchedule): DatedS
     require(text.length <= 1024)
     val fields = scheduleDraftObject(text)
     require(fields.keys().asSequence().toSet() == setOf("date", "start", "end"))
-    require(!current.fixed) { "고정 일정은 직접 편집해 주세요." }
+    require(current.canReschedule) { "고정했거나 시작·완료한 일정은 직접 편집해 주세요." }
     val times = parseScheduleTimes(fields)
-    return current.copy(start = times.first, end = times.second)
+    return current.copy(start = times.first, end = times.second).resetChangedReminder(current)
 }
 
 internal fun parseScheduleDraft(text: String): DatedSchedule {
@@ -91,7 +91,7 @@ internal fun fitScheduleAfterConflicts(
     }
     val end = start.plus(duration)
     if (start == proposal.start || end > dayEnd) return null
-    return proposal.copy(start = start, end = end)
+    return proposal.copy(start = start, end = end).resetChangedReminder(proposal)
 }
 
 internal fun routineSlots(

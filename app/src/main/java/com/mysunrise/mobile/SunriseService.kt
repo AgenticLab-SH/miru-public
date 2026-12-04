@@ -75,9 +75,18 @@ class SunriseService : Service() {
                 @Suppress("DEPRECATION")
                 val previewConfig = if (test) intent.getSerializableExtra(EXTRA_PREVIEW) as? SunriseConfig else null
                 val config = previewConfig ?: ConfigStore.load(this)
+                val wakeAt = intent.getLongExtra(EXTRA_WAKE_AT, 0L)
+                val outcomeStore = if (test) null else SunriseOutcomeStore(this)
+                val report: (SunriseResult) -> Unit = { result ->
+                    runCatching { outcomeStore?.save(wakeAt, result) }
+                }
                 val startProgress = if (test) 0.0 else {
-                    val remaining = intent.getLongExtra(EXTRA_WAKE_AT, 0L) - System.currentTimeMillis()
-                    if (remaining <= 0) { if (!ringing) stopSelf(); return START_NOT_STICKY }
+                    val remaining = wakeAt - System.currentTimeMillis()
+                    if (remaining <= 0) {
+                        report(SunriseResult.STOPPED)
+                        if (!ringing) stopSelf()
+                        return START_NOT_STICKY
+                    }
                     (1.0 - remaining / (config.durationMinutes * 60_000.0)).coerceIn(0.0, 1.0)
                 }
                 val seconds = if (test) 45 else ((1 - startProgress) * config.durationMinutes * 60).toInt().coerceAtLeast(1)
@@ -86,7 +95,11 @@ class SunriseService : Service() {
                 rampJob = scope.launch {
                     prior?.cancelAndJoin()
                     lightRamping.value = true
-                    try { ramp(config, seconds, test, startProgress) }
+                    try { ramp(config, seconds, test, startProgress, report) }
+                    catch (cancelled: CancellationException) {
+                        report(SunriseResult.STOPPED)
+                        throw cancelled
+                    }
                     finally { lightRamping.value = false }
                     if (!ringing && startId == lastStartId) stopSelf()
                 }
@@ -227,11 +240,14 @@ class SunriseService : Service() {
         }
     }
 
-    private suspend fun ramp(config: SunriseConfig, seconds: Int, preview: Boolean, startProgress: Double) {
-        if (config.bulbIp.isBlank()) return
+    private suspend fun ramp(config: SunriseConfig, seconds: Int, preview: Boolean, startProgress: Double,
+        report: (SunriseResult) -> Unit) {
+        if (config.bulbIp.isBlank()) { report(SunriseResult.NO_BULB); return }
+        report(SunriseResult.CHECKING)
         val state = try { wizClient.getState(config.bulbIp) }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) {
+            report(SunriseResult.UNREACHABLE)
             if (preview) notifyPreview("전구 상태를 읽지 못했어요. Wi-Fi와 전구 연결을 확인해 주세요.")
             return
         }
@@ -245,6 +261,9 @@ class SunriseService : Service() {
             else -> null
         }
         if (from == null) {
+            val keep = state.opt("state") == true && config.litBulbMode == LitBulbMode.KEEP ||
+                state.opt("state") == false && config.darkBulbMode == DarkBulbMode.KEEP
+            report(if (keep) SunriseResult.KEEP else SunriseResult.UNCONFIRMED)
             if (preview) notifyPreview("현재 조명 상태를 유지했어요. 켜짐·꺼짐 동작 설정을 확인해 주세요.")
             return
         }
@@ -257,6 +276,15 @@ class SunriseService : Service() {
         var attempted = false
         try {
             val minimum = wizClient.minimumBrightness(config.bulbIp)
+            val identity = state.bulbIdentity()
+            var confirmedChange = false
+            fun confirmChange() {
+                if (!confirmedChange) {
+                    report(SunriseResult.RUNNING)
+                    confirmedChange = true
+                }
+            }
+            val finalMatches: (org.json.JSONObject) -> Boolean
             if (config.fadeShape == FadeShape.NATURAL) {
                 var expected = restorablePilot(state)
                 playLight(solar, state, duration, minimum, minSteps = config.fadeSteps, startProgress = startProgress) { step ->
@@ -265,10 +293,12 @@ class SunriseService : Service() {
                     // If someone adjusts the bulb during the sunrise, leave their setting in place.
                     val live = wizClient.getState(config.bulbIp)
                     check(live.bulbIdentity() == state.bulbIdentity() && pilotMatches(live, expected))
+                    if (attempted) confirmChange()
                     attempted = true
                     wizClient.applyPilot(config.bulbIp, step, live, next, verifyAcknowledged = preview)
                     expected = next
                 }
+                finalMatches = { pilotMatches(it, expected) }
             } else {
                 val steps = SunriseCurve.steps(config, duration, from.copy(brightness = from.brightness.coerceAtLeast(minimum)))
                 val started = SystemClock.elapsedRealtime()
@@ -280,10 +310,21 @@ class SunriseService : Service() {
                     wizClient.setLight(config.bulbIp, true, step.brightness, step.kelvin)
                     last = step
                 }
+                val final = steps.last()
+                finalMatches = {
+                    it.optBoolean("state") && it.optInt("dimming") == final.brightness &&
+                        (final.kelvin == null || it.optInt("temp") == final.kelvin)
+                }
             }
             if (preview) delay(2000)
+            else {
+                val live = wizClient.getState(config.bulbIp)
+                report(if (identity.isNotEmpty() && live.bulbIdentity() == identity && finalMatches(live))
+                    SunriseResult.CONFIRMED else SunriseResult.UNCONFIRMED)
+            }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) {
+            report(SunriseResult.UNCONFIRMED)
             if (preview) notifyPreview("조명 상태가 바뀌었거나 연결이 끊겨 미리보기를 멈췄어요.")
         } finally {
             if (preview && attempted) withContext(NonCancellable) {

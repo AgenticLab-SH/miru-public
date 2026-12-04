@@ -49,9 +49,11 @@ internal fun WeekScheduleDialog(
                     HorizontalDivider()
                     if (loading) Text("미루 일정을 불러오는 중이에요.")
                     if (loadFailed) Text("미루 일정을 열지 못했어요. 오늘 화면에서 다시 불러와 주세요.")
+                    if (phone.loading) Text("휴대폰 캘린더를 불러오는 중이에요.")
                     phone.issue?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                     key(weekOffset) {
-                        WeekScheduleDays(days, phone.events, onDay, onSchedule)
+                        WeekScheduleDays(days, phone.events, showEmpty = !loading && !loadFailed && !phone.loading && phone.issue == null,
+                            onDay = onDay, onSchedule = onSchedule)
                     }
             }
         },
@@ -63,6 +65,7 @@ internal fun WeekScheduleDialog(
 private fun WeekScheduleDays(
     days: Map<LocalDate, List<DatedSchedule>>,
     external: List<PhoneCalendarEvent>,
+    showEmpty: Boolean,
     onDay: (LocalDate) -> Unit,
     onSchedule: (LocalDate, String) -> Unit,
 ) {
@@ -75,13 +78,16 @@ private fun WeekScheduleDays(
                     Text(day.format(weekHeadingFormat), modifier = Modifier.semantics { heading() })
                 }
             }
-            if (entries.isEmpty() && linked.isEmpty()) item { Text("등록된 일정 없음", style = MaterialTheme.typography.bodySmall) }
+            if (showEmpty && entries.isEmpty() && linked.isEmpty()) item {
+                Text("등록된 일정 없음", style = MaterialTheme.typography.bodySmall)
+            }
             items(entries, key = { schedule -> "$day:${schedule.id}" }) { schedule ->
                 OutlinedButton(onClick = { onSchedule(day, schedule.id) }, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.fillMaxWidth()) {
                         Text(schedule.title, style = MaterialTheme.typography.labelLarge)
                         Text("${schedule.timeLabelOn(day)}  ·  ${if (schedule.fixed) "고정" else "유연"}",
                             style = MaterialTheme.typography.bodySmall)
+                        schedule.progressLabel?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                     }
                 }
             }

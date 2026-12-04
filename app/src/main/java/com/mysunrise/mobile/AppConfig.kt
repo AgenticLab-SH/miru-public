@@ -26,6 +26,18 @@ data class SunriseConfig(
     val wakeBehavior: WakeBehavior = WakeBehavior(),
 ) : Serializable
 
+internal fun SunriseConfig.withWakeSettings(draft: SunriseConfig): SunriseConfig = copy(
+    hour = draft.hour, minute = draft.minute, weekdaysOnly = draft.weekdaysOnly,
+    enabled = draft.enabled, durationMinutes = draft.durationMinutes, wakeName = draft.wakeName,
+    wakeDays = draft.wakeDays, skipWake = draft.skipWake, wakeBehavior = draft.wakeBehavior,
+    persistentWake = draft.persistentWake, pulseLight = draft.pulseLight, wakeLimitMinutes = draft.wakeLimitMinutes,
+)
+
+internal fun SunriseConfig.withFadeSettings(draft: SunriseConfig): SunriseConfig = copy(
+    maxBrightness = draft.maxBrightness, fadeShape = draft.fadeShape, fadeSteps = draft.fadeSteps,
+    darkBulbMode = draft.darkBulbMode, litBulbMode = draft.litBulbMode,
+)
+
 object ConfigStore {
     private const val STORE = "sunrise_settings"
     fun load(context: Context): SunriseConfig {

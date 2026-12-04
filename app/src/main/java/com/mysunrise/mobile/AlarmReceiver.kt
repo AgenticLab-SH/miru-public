@@ -15,8 +15,12 @@ class AlarmReceiver : BroadcastReceiver() {
             val now = System.currentTimeMillis()
             val ring = intent.getLongExtra(EXTRA_WAKE_AT, 0L)
             if (AlarmScheduler.claimSunrise(context, config, ring, now)) {
+                val outcomes = SunriseOutcomeStore(context)
+                runCatching { outcomes.save(ring, SunriseResult.RECEIVED) }
                 start(context, Intent(context, SunriseService::class.java).setAction(SunriseService.START)
-                    .putExtra(EXTRA_WAKE_AT, ring))
+                    .putExtra(EXTRA_WAKE_AT, ring)).onFailure {
+                    runCatching { outcomes.save(ring, SunriseResult.START_FAILED) }
+                }
             }
             return
         }
@@ -32,9 +36,7 @@ class AlarmReceiver : BroadcastReceiver() {
         if (now < at) return
         try {
             val wake = if (action == ExtraWakeScheduler.DELAYED) {
-                val delayed = store.delays().firstOrNull { it.id == id && it.at == at } ?: return
-                store.delayFor(id, null)
-                if (now - at > 10 * 60_000L) return
+                val delayed = ExtraWakeScheduler.takeDelay(context, id, at, now) ?: return
                 RingWake(alarm, delayed.occurrence, delayed.count)
             } else {
                 if (!primary && now - at > 10 * 60_000L) return
@@ -52,7 +54,5 @@ class AlarmReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun start(context: Context, intent: Intent) {
-        runCatching { context.startForegroundService(intent) }
-    }
+    private fun start(context: Context, intent: Intent) = runCatching { context.startForegroundService(intent) }
 }

@@ -20,9 +20,9 @@ internal object ExtraWakeScheduler {
                 .setData(Uri.fromParts("miru-wake", id, null)).putExtra(EXTRA_WAKE_ID, id)
                 .putExtra(EXTRA_WAKE_AT, at), FLAGS)
 
-    private fun schedule(context: Context, id: String, at: Long, action: String) {
+    private fun schedule(context: Context, id: String, at: Long, action: String, trigger: Long = at) {
         val show = checkNotNull(AlarmScheduler.showWake(context, id))
-        manager(context).setAlarmClock(AlarmManager.AlarmClockInfo(at, show), pending(context, id, at, action))
+        manager(context).setAlarmClock(AlarmManager.AlarmClockInfo(trigger, show), pending(context, id, at, action))
     }
 
     @Synchronized
@@ -39,9 +39,20 @@ internal object ExtraWakeScheduler {
         }
         val enabled = (rows + ConfigStore.load(context).asWakeAlarm()).filter { it.enabled }.map { it.id }.toSet()
         for (item in store.delays()) {
-            if (item.id in enabled && item.at > now) schedule(context, item.id, item.at, DELAYED)
-            else if (item.id !in enabled || item.at < now - 120_000L) cancelDelay(context, item.id)
+            val trigger = item.triggerOnRefresh(now)
+            if (item.id in enabled && trigger != null) schedule(context, item.id, item.at, DELAYED, trigger)
+            else cancelDelay(context, item.id)
         }
+    }
+
+    @Synchronized
+    fun takeDelay(context: Context, id: String, at: Long, now: Long): WakeDelay? {
+        val store = WakeAlarmStore(context)
+        val delay = store.delays().firstOrNull { it.id == id && it.at == at && it.at <= now } ?: return null
+        // Consume under the same lock as refresh and snooze, even if two broadcasts were queued.
+        store.delayFor(id, null)
+        runCatching { manager(context).cancel(pending(context, id, at, DELAYED)) }
+        return delay.takeIf { it.triggerOnRefresh(now) != null }
     }
 
     @Synchronized

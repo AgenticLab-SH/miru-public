@@ -4,18 +4,13 @@ import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -37,6 +32,8 @@ internal fun MiruTheme(mode: MiruThemeMode, content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = if (dark) darkColorScheme(
         primary = Color(0xFFB9CCFF), onPrimary = Color(0xFF14274C),
         primaryContainer = Color(0xFF293A61), onPrimaryContainer = Color(0xFFE5EDFF),
+        tertiary = Color(0xFFF4C69C), onTertiary = Color(0xFF44290F),
+        tertiaryContainer = Color(0xFF55381E), onTertiaryContainer = Color(0xFFFFDCC0),
         background = Color(0xFF10172B), onBackground = Color(0xFFF0F3FE),
         surface = Color(0xFF1B253D), onSurface = Color(0xFFF0F3FE),
         surfaceVariant = Color(0xFF2D3A57), onSurfaceVariant = Color(0xFFD0DAF0),
@@ -45,6 +42,8 @@ internal fun MiruTheme(mode: MiruThemeMode, content: @Composable () -> Unit) {
     ) else lightColorScheme(
         primary = Color(0xFF364F91), onPrimary = Color.White,
         primaryContainer = Color(0xFFDDE6FF), onPrimaryContainer = Color(0xFF1B305C),
+        tertiary = Color(0xFF824D26), onTertiary = Color.White,
+        tertiaryContainer = Color(0xFFFCE3CC), onTertiaryContainer = Color(0xFF45280F),
         background = Color(0xFFEDF2FC), surface = Color(0xFFF9FBFF), onSurface = Color(0xFF1B2945),
         surfaceVariant = Color(0xFFE1E9F9), onSurfaceVariant = Color(0xFF425372),
         surfaceContainer = Color(0xFFF0F4FC), surfaceContainerHigh = Color(0xFFE9EFFB),
@@ -61,7 +60,7 @@ internal fun MiruTheme(mode: MiruThemeMode, content: @Composable () -> Unit) {
 
 @Composable
 internal fun miruBackdrop(): Brush = with(MaterialTheme.colorScheme) {
-    Brush.linearGradient(listOf(background, primaryContainer, background))
+    Brush.verticalGradient(listOf(background, surface))
 }
 
 @Composable
@@ -90,19 +89,4 @@ internal fun MiruTextField(value: String, onValueChange: (String) -> Unit, label
     OutlinedTextField(value, onValueChange, modifier = Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true,
         colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surface,
             unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh))
-}
-
-@Composable
-internal fun MiruSettingsDialog(mode: MiruThemeMode, onTheme: (MiruThemeMode) -> Unit, showAd: Boolean,
-    onToggleAd: (Boolean) -> Unit, close: () -> Unit) {
-    AlertDialog(onDismissRequest = close, title = { Text("앱 설정") }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            WakeOption("화면 테마", mode, MiruThemeMode.entries, MiruThemeMode::label, onTheme)
-            HorizontalDivider()
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("오늘과 기상 기록에서 예시 광고 보기", Modifier.weight(1f))
-                Switch(showAd, onToggleAd, modifier = Modifier.semantics { contentDescription = "예시 광고 보기" })
-            }
-        }
-    }, confirmButton = { TextButton(onClick = close) { Text("닫기") } })
 }

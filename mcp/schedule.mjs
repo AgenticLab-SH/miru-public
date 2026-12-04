@@ -2,10 +2,11 @@ import { open } from 'node:fs/promises';
 import { z } from 'zod';
 
 export const date = z.string().date();
-export const time = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/);
+const clockTime = () => z.string().regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/);
+export const time = clockTime();
 const local = z.string().refine(value => value.length === 16 && value[10] === 'T' &&
   date.safeParse(value.slice(0, 10)).success && time.safeParse(value.slice(11)).success);
-const title = z.string().trim().min(1).max(80).regex(/^[^\p{Cc}]+$/u);
+const title = z.string().trim().min(1).max(80).refine(value => !/\p{Cc}/u.test(value));
 const id = z.string().min(1).max(128);
 const row = z.object({ id, title, start: local, end: local, fixed: z.boolean() }).strict();
 export const scheduleSnapshot = z.object({ version: z.literal(1), zone: z.literal('Asia/Seoul'),
@@ -42,7 +43,8 @@ export function daySchedule(data, day) {
   return data.schedules.filter(item => item.start < stop && start < item.end).sort((a, b) => a.start.localeCompare(b.start));
 }
 
-export const proposalInput = { id: id.optional(), title: title.optional(), date, start: time, end: time };
+// Export independent schemas so the generated MCP input has no property-level $ref.
+export const proposalInput = { id: id.optional(), title: title.optional(), date, start: clockTime(), end: clockTime() };
 
 export function preview(data, input) {
   const prior = data.schedules.find(item => item.id === input.id);

@@ -19,8 +19,6 @@ import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import java.time.ZoneId
 
-internal const val MIRU_SCHEDULE_CHAT = "https://chatgpt.com/"
-
 @Composable
 internal fun GptScheduleDialog(
     original: DatedSchedule?,
@@ -33,10 +31,9 @@ internal fun GptScheduleDialog(
 ) {
     val creating = original == null
     GptDraftDialog(
-        title = if (creating) "ChatGPT 일정 · JSON으로 받기" else "ChatGPT로 일정 옮기기",
+        title = if (creating) "답변 복사해서 일정 만들기" else "ChatGPT로 일정 옮기기",
         sharedInfo = if (creating) "아래 요청만 복사합니다."
             else "복사하는 내용은 아래 요청과 선택한 일정의 날짜·시간입니다.",
-        chatUrl = MIRU_SCHEDULE_CHAT,
         promptFor = { request ->
             val zone = ZoneId.systemDefault()
             val today = LocalDate.now(zone)
@@ -139,7 +136,7 @@ internal fun <T : Any> GptDraftDialog(
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         val draft = clipboard.primaryClip?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.text?.toString()
                         if (draft.isNullOrBlank()) {
-                            help = "ChatGPT가 답한 JSON을 먼저 복사해 주세요."
+                            help = "ChatGPT 답변을 먼저 복사해 주세요."
                         } else {
                             help = null
                             answerTooLong = draft.length > 1024

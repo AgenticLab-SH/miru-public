@@ -8,6 +8,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -17,6 +20,17 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private const val MIRU_CONNECTED_SCHEDULE_CHAT = "https://chatgpt.com/"
+private val proposalDayFormat = DateTimeFormatter.ofPattern("M월 d일 EEEE", Locale.KOREAN)
+
+private fun proposalTimeLabel(start: LocalDateTime, end: LocalDateTime): String =
+    "${start.format(proposalDayFormat)} ${start.toLocalTime()} – " +
+        if (start.toLocalDate() == end.toLocalDate()) end.toLocalTime().toString()
+        else "${end.format(proposalDayFormat)} ${end.toLocalTime()}"
 
 @Composable
 internal fun OracleScheduleDialog(scheduleStore: DatedScheduleStore, routineStore: RoutineStore,
@@ -24,18 +38,16 @@ internal fun OracleScheduleDialog(scheduleStore: DatedScheduleStore, routineStor
     val context = LocalContext.current
     val oracle = remember(context) { OracleSchedule(context) }
     var connection by remember { mutableStateOf(oracle.connection()) }
-    var endpoint by remember { mutableStateOf(connection?.endpoint ?: "") }
+    var endpoint by remember { mutableStateOf(connection?.endpoint ?: "https://miru.agenticfabworks.com") }
     var key by remember { mutableStateOf("") }
     var inbox by remember { mutableStateOf<OracleInbox?>(null) }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var autoAdd by remember { mutableStateOf(oracle.autoAdd()) }
+    var showOptions by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<OracleProposal?>(null) }
     val scope = rememberCoroutineScope()
-    fun timeLabel(proposal: OracleProposal) =
-        "${proposal.start().toLocalDate()} ${proposal.start().toLocalTime()} ~ " +
-            if (proposal.start().toLocalDate() == proposal.end().toLocalDate()) proposal.end().toLocalTime().toString()
-            else "${proposal.end().toLocalDate()} ${proposal.end().toLocalTime()}"
+    fun timeLabel(proposal: OracleProposal) = proposalTimeLabel(proposal.start(), proposal.end())
     fun refresh(action: suspend () -> OracleInbox, success: String) {
         if (busy) return
         busy = true
@@ -43,7 +55,9 @@ internal fun OracleScheduleDialog(scheduleStore: DatedScheduleStore, routineStor
         scope.launch {
             try {
                 inbox = withContext(Dispatchers.IO) { action() }
-                connection = oracle.connection()
+                val currentConnection = oracle.connection()
+                if (currentConnection != connection) showOptions = false
+                connection = currentConnection
                 key = ""
                 status = success
             } catch (cancelled: CancellationException) {
@@ -64,7 +78,7 @@ internal fun OracleScheduleDialog(scheduleStore: DatedScheduleStore, routineStor
             val schedules = scheduleStore.read()
             if (schedules.any { it.id == candidate.id && it != candidate }) continue
             if (candidate !in schedules) {
-                if (candidate.start <= java.time.LocalDateTime.now() || conflictingSchedule(candidate, schedules) != null ||
+                if (candidate.start <= LocalDateTime.now() || conflictingSchedule(candidate, schedules) != null ||
                     overlapsRoutine(candidate, routineStore.read())) continue
                 try {
                     checkLinkedCalendar(context, calendarLinked, listOf(candidate))
@@ -93,8 +107,24 @@ internal fun OracleScheduleDialog(scheduleStore: DatedScheduleStore, routineStor
         connection?.let { saved -> if (inbox == null) refresh({ receive(saved) }, "") }
     }
     if (proposal != null && connected != null) {
-        AlertDialog(onDismissRequest = { confirm = null }, title = { Text("일정 변경 확인") },
-            text = { Text("${proposal.title()}\n${timeLabel(proposal)}") },
+        val previous = proposal.before?.let { before ->
+            runCatching {
+                proposalTimeLabel(LocalDateTime.parse(before.getString("start")), LocalDateTime.parse(before.getString("end")))
+            }.getOrNull()
+        }
+        AlertDialog(onDismissRequest = { confirm = null },
+            title = { Text(if (proposal.before == null) "새 일정 추가" else "일정 시간 변경") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(proposal.title(), style = MaterialTheme.typography.titleMedium)
+                    if (previous != null) {
+                        Text("이전 시각", style = MaterialTheme.typography.labelLarge)
+                        Text(previous)
+                        Text("제안 시각", style = MaterialTheme.typography.labelLarge)
+                    }
+                    Text(timeLabel(proposal))
+                }
+            },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("취소") } },
             confirmButton = {
                 TextButton(onClick = {
@@ -140,55 +170,54 @@ internal fun OracleScheduleDialog(scheduleStore: DatedScheduleStore, routineStor
                             error("폰에 저장했어요. 서버 반영을 확인하지 못했으니 연결 후 다시 확인해 주세요.")
                         }
                     }, "일정을 저장했고 ChatGPT 일정 서버에도 반영했어요.")
-                }) { Text("폰에 저장") }
+                }) { Text(if (proposal.before == null) "일정 추가" else "변경 저장") }
             })
         return
     }
-    AlertDialog(onDismissRequest = { if (!busy) close() }, title = { Text("ChatGPT 일정 연결") },
+    AlertDialog(onDismissRequest = { if (!busy) close() }, title = { Text("ChatGPT로 일정 만들기") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (connected == null) {
-                    Text("미루 일정의 이름·시간·고정 여부를 ChatGPT 일정 서버에 보낼 수 있어요.")
-                    MiruTextField(endpoint, { endpoint = it.take(250) }, "서버 HTTPS 주소")
-                    OutlinedTextField(key, { key = it.take(64) }, label = { Text("폰 연결 키") },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-                    MiruAction(enabled = !busy && endpoint.isNotBlank() && key.length == 64, onClick = {
-                        refresh({
-                            val candidate = OracleConnection(endpoint.trim(), key.trim())
-                            val current = oracle.inbox(candidate)
-                            oracle.save(candidate)
-                            current
-                        }, "ChatGPT 일정 서버에 연결했어요. ‘미루 일정 보내기’로 일정을 보낼 수 있어요.")
-                    }) { Text("연결") }
+                    Text("ChatGPT에 할 일을 말하고, 받은 답변을 미루에서 확인한 뒤 일정으로 저장해요.")
+                    Button(enabled = !busy, onClick = openJson, modifier = Modifier.fillMaxWidth()) {
+                        Text("답변 복사해서 일정 만들기")
+                    }
+                    TextButton(enabled = !busy, onClick = { showOptions = !showOptions }) {
+                        Text(if (showOptions) "연결 설정 접기" else "연결 키로 제안 받기")
+                    }
+                    if (showOptions) {
+                        Text("연결하면 ChatGPT가 보낸 제안을 이 화면에서 볼 수 있어요.")
+                        MiruTextField(endpoint, { endpoint = it.take(250) }, "미루 연결 주소")
+                        OutlinedTextField(key, { key = it.take(64) }, label = { Text("연결 키 64자리") },
+                            modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                        MiruAction(enabled = !busy && endpoint.isNotBlank() && key.length == 64, onClick = {
+                            refresh({
+                                val candidate = OracleConnection(endpoint.trim(), key.trim())
+                                val current = oracle.inbox(candidate)
+                                oracle.save(candidate)
+                                current
+                            }, "연결했어요. 이제 ChatGPT에서 보낸 제안을 받을 수 있어요.")
+                        }) { Text("연결하기") }
+                    }
                 } else {
-                    Text("ChatGPT에서 미루 플러그인으로 보낸 제안을 받아요. 처음에는 미루 일정을 보내서 연결된 ChatGPT가 조회할 수 있게 해 주세요.")
-                    MiruAction(enabled = !busy, onClick = {
-                        if (runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(MIRU_SCHEDULE_CHAT))) }.isFailure) {
+                    Text("받은 일정 제안", style = MaterialTheme.typography.titleMedium)
+                    Button(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
+                        refresh({ receive(connected) }, "받은 제안을 확인했어요.")
+                    }) { Text("새 제안 확인") }
+                    OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
+                        if (runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(MIRU_CONNECTED_SCHEDULE_CHAT))) }.isFailure) {
                             status = "브라우저에서 기존 일정관리 대화를 열어 주세요."
                         }
-                    }) { Text("ChatGPT 일정관리 열기") }
-                    MiruAction(enabled = !busy, onClick = {
-                        refresh({ oracle.publish(connected, scheduleStore.read()) }, "폰 일정을 동기화했어요.")
-                    }) { Text("미루 일정 보내기") }
-                    MiruAction(enabled = !busy, onClick = {
-                        refresh({ receive(connected) }, "받은 제안을 확인했어요.")
-                    }) { Text("받은 제안 확인") }
-                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Text("빈 시간의 새 일정 자동 저장", Modifier.weight(1f))
-                        Switch(checked = autoAdd, enabled = !busy, onCheckedChange = { value ->
-                            runCatching { oracle.setAutoAdd(value) }.onSuccess { autoAdd = value }
-                                .onFailure { status = "자동 저장 설정을 바꾸지 못했어요." }
-                        })
-                    }
-                    Text("이 화면을 열거나 새로고침할 때 한 건씩 저장해요. 겹치는 일정과 기존 일정 변경은 직접 확인해 주세요.",
-                        style = MaterialTheme.typography.bodySmall)
+                    }) { Text("ChatGPT 열기") }
                     inbox?.let { current ->
                         if (current.proposals.isEmpty()) Text("받은 일정 제안이 없어요.")
                         current.proposals.forEach { item ->
                             MiruGlassPanel {
                                 Text(item.title(), style = MaterialTheme.typography.titleMedium)
+                                Text(if (item.before == null) "새 일정" else "시간 변경",
+                                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                                 Text(timeLabel(item))
                                 MiruAction(enabled = !busy, onClick = { confirm = item }) { Text("검토") }
                                 TextButton(enabled = !busy, onClick = {
@@ -197,17 +226,38 @@ internal fun OracleScheduleDialog(scheduleStore: DatedScheduleStore, routineStor
                             }
                         }
                     }
-                    TextButton(enabled = !busy, onClick = {
-                        runCatching { oracle.disconnect() }.onSuccess {
-                            connection = null
-                            inbox = null
-                            status = "이 폰에서 연결을 해제했어요."
-                        }.onFailure { status = "연결을 해제하지 못했어요." }
-                    }) { Text("이 폰에서 연결 해제") }
+                    HorizontalDivider()
+                    TextButton(enabled = !busy, onClick = { showOptions = !showOptions }) {
+                        Text(if (showOptions) "연결 설정 접기" else "연결 설정")
+                    }
+                    if (showOptions) {
+                        Text("미루 일정의 이름·시각·고정 여부를 연결된 ChatGPT에 보낼 수 있어요.",
+                            style = MaterialTheme.typography.bodySmall)
+                        OutlinedButton(enabled = !busy, onClick = {
+                            refresh({ oracle.publish(connected, scheduleStore.read()) }, "폰 일정을 동기화했어요.")
+                        }) { Text("미루 일정 보내기") }
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Text("빈 시간의 새 일정 자동 저장", Modifier.weight(1f))
+                            Switch(checked = autoAdd, enabled = !busy, onCheckedChange = { value ->
+                                runCatching { oracle.setAutoAdd(value) }.onSuccess { autoAdd = value }
+                                    .onFailure { status = "자동 저장 설정을 바꾸지 못했어요." }
+                            })
+                        }
+                        Text("이 화면을 열거나 새 제안을 확인할 때 한 건씩 저장해요. 기존 일정 변경은 직접 확인해 주세요.",
+                            style = MaterialTheme.typography.bodySmall)
+                        TextButton(enabled = !busy, onClick = {
+                            runCatching { oracle.disconnect() }.onSuccess {
+                                connection = null
+                                inbox = null
+                                showOptions = false
+                                status = "이 폰에서 연결을 해제했어요."
+                            }.onFailure { status = "연결을 해제하지 못했어요." }
+                        }) { Text("이 폰에서 연결 해제") }
+                    }
+                    TextButton(enabled = !busy, onClick = openJson) { Text("답변 복사해서 일정 만들기") }
                 }
-                TextButton(enabled = !busy, onClick = openJson) { Text("JSON으로 일정 받기") }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (status.isNotBlank()) Text(status)
+                if (status.isNotBlank()) Text(status, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
         }, confirmButton = { TextButton(onClick = close, enabled = !busy) { Text("닫기") } })
 }

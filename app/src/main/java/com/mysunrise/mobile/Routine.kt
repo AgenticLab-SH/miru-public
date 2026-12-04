@@ -41,8 +41,16 @@ internal data class Routine(
     }
 }
 
-internal fun nextRoutine(routines: List<Routine>, minute: Int): Routine? =
-    routines.firstOrNull { it.startMinute > minute } ?: routines.firstOrNull()
+internal data class TodayAgenda(val current: List<Routine>, val next: Routine?)
+
+internal fun todayAgenda(timeline: List<Routine>, minute: Int, date: LocalDate): TodayAgenda {
+    val remaining = timeline.filterNot { date in it.completedDates }
+    return TodayAgenda(
+        current = remaining.filter { it.isActiveAt(minute) },
+        next = remaining.asSequence().filter { it.startMinute > minute }
+            .minByOrNull { it.startMinute },
+    )
+}
 
 internal data class ClockSegment(val routine: Routine, val track: Int)
 

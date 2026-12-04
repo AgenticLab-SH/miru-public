@@ -31,6 +31,7 @@ internal enum class LightPlanPage(val title: String) {
 
 @Composable
 internal fun LightPlanDialog(page: LightPlanPage, onClose: () -> Unit, onExactAlarmPermission: () -> Unit,
+    onOpenConnection: () -> Unit, onOpenSchedule: () -> Unit,
     onWakeChange: (SunriseConfig) -> Unit) {
     val context = LocalContext.current
     val store = remember(context) { LightPlanStore(context) }
@@ -228,8 +229,13 @@ internal fun LightPlanDialog(page: LightPlanPage, onClose: () -> Unit, onExactAl
                     val registered = ConfigStore.load(context).bulbIp
                     if (page == LightPlanPage.SLEEP) {
                         Text("취침 시각에는 불을 완전히 꺼요.")
-                        if (!privateBulbAddress(registered)) Text("조명 탭의 전구 설정에서 WiZ 전구를 먼저 연결해 주세요.")
-                        if (current.bulbs.isEmpty()) Text("미리보기는 조명 시간표에 전구를 추가한 뒤 할 수 있어요.")
+                        if (!privateBulbAddress(registered)) {
+                            Text("취침과 기상에 사용할 전구를 먼저 연결해 주세요.")
+                            OutlinedButton(onClick = onOpenConnection) { Text("전구 연결하기") }
+                        } else if (current.bulbs.isEmpty()) {
+                            Text("미리보기에서 사용할 전구는 조명 시간표에 추가해 주세요.")
+                            TextButton(onClick = onOpenSchedule) { Text("조명 시간표 열기") }
+                        }
                         Button(enabled = privateBulbAddress(registered) && running == null, onClick = {
                             status = null
                             sleepSetup = true
@@ -252,7 +258,7 @@ internal fun LightPlanDialog(page: LightPlanPage, onClose: () -> Unit, onExactAl
                             onCheckedChange = { enabled -> operation { persist(current.copy(enabled = enabled)) } })
                     }
                     if (!permission) {
-                        Text("자동 실행에 ‘알람 및 리마인더’ 권한이 필요해요. 시간표는 먼저 저장할 수 있어요.")
+                        Text("예약한 시간에 조명을 켜고 끄려면 휴대폰의 알람 권한이 필요해요. 시간표는 먼저 저장할 수 있어요.")
                         TextButton(onClick = onExactAlarmPermission) { Text("알람 권한 열기") }
                     }
                     val names = current.presets.associate { it.id to it.name }
@@ -301,7 +307,10 @@ internal fun LightPlanDialog(page: LightPlanPage, onClose: () -> Unit, onExactAl
                     HorizontalDivider()
                     Text("전구", style = MaterialTheme.typography.titleMedium)
                     current.bulbs.forEach { Text(it.name) }
-                    if (!privateBulbAddress(registered)) Text("조명 탭의 전구 설정에서 WiZ 전구 주소를 먼저 저장해 주세요.")
+                    if (!privateBulbAddress(registered)) {
+                        Text("예약에 사용할 WiZ 전구를 먼저 연결해 주세요.")
+                        OutlinedButton(onClick = onOpenConnection) { Text("전구 연결하기") }
+                    }
                     OutlinedButton(enabled = privateBulbAddress(registered) && running == null,
                         onClick = {
                             operation {
@@ -332,7 +341,12 @@ internal fun LightPlanDialog(page: LightPlanPage, onClose: () -> Unit, onExactAl
                         }) { Text("현재 상태 유지") }
                     }
                     if (page == LightPlanPage.MODES) {
-                    if (current.bulbs.isEmpty()) Text("모드를 미리 보거나 켜려면 조명 시간표에 전구를 추가해 주세요.")
+                    if (current.bulbs.isEmpty()) {
+                        Text("모드에 사용할 전구를 추가하면 이곳에서 조명을 켜거나 미리 볼 수 있어요.")
+                        OutlinedButton(onClick = if (privateBulbAddress(registered)) onOpenSchedule else onOpenConnection) {
+                            Text(if (privateBulbAddress(registered)) "조명 시간표 열기" else "전구 연결하기")
+                        }
+                    }
                     val work = current.presets.firstOrNull { it.id == WORK_LIGHT }
                         ?: roomLightPresets().first { it.id == WORK_LIGHT }
                     Button(enabled = current.bulbs.isNotEmpty() && running == null && pending == null,

@@ -11,11 +11,12 @@ import android.net.Uri
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import com.mysunrise.mobile.goals.GoalStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
-
-internal fun reminderAt(schedule: DatedSchedule, zone: ZoneId): Instant? =
-    schedule.reminderMinutes?.let { schedule.start.atZone(zone).toInstant().minusSeconds(it * 60L) }
 
 internal object ScheduleReminder {
     private const val CHANNEL = "miru_schedule_reminders"
@@ -26,74 +27,182 @@ internal object ScheduleReminder {
         Intent(context, ScheduleReminderReceiver::class.java).setData(Uri.Builder()
             .scheme("miru-schedule").authority("reminder").appendPath(scheduleId).build())
 
+    private fun store(context: Context) =
+        DatedScheduleStore(context.filesDir.toPath().resolve("dated-schedules-v1.json"))
+
     fun update(context: Context, previous: List<DatedSchedule>) = synchronized(lock) {
-        val current = DatedScheduleStore(context.filesDir.toPath().resolve("dated-schedules-v1.json")).read()
-        val am = context.getSystemService(AlarmManager::class.java)
+        val store = store(context)
+        val actions = ScheduleReminderActions(store, GoalStore(context))
+        val current = store.read()
+        current.filter { it.progress == ScheduleProgress.GOAL_PENDING }.forEach { actions.finishGoal(it) }
         val byId = current.associateBy { it.id }
+        val zone = ZoneId.systemDefault()
         for (schedule in previous) {
             val replacement = byId[schedule.id]
-            if (schedule.reminderMinutes == null || replacement?.copy(series = schedule.series) == schedule) continue
-            PendingIntent.getBroadcast(context, 0, intent(context, schedule.id),
-                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)?.let { am.cancel(it); it.cancel() }
-            context.getSystemService(NotificationManager::class.java).cancel(TAG + schedule.id, 0)
+            if (schedule.reminderMinutes == null || replacement != null &&
+                replacement.title == schedule.title && replacement.end == schedule.end &&
+                reminderAt(replacement, zone) == reminderAt(schedule, zone)) continue
+            cancel(context, schedule.id)
         }
         val now = Instant.now()
-        val zone = ZoneId.systemDefault()
         for (schedule in current) {
-            val at = reminderAt(schedule, zone) ?: continue
-            if (at <= now) continue
-            val pending = PendingIntent.getBroadcast(context, 0, intent(context, schedule.id)
-                .putExtra("expected", at.toEpochMilli()), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            if (AlarmScheduler.canSchedule(context)) {
-                try {
-                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at.toEpochMilli(), pending)
-                    continue
-                } catch (_: SecurityException) {
-                    // The user can revoke exact alarm access while this call is in flight.
-                }
+            if (schedule.isComplete && schedule.reminderMinutes != null) {
+                cancel(context, schedule.id)
+                continue
             }
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at.toEpochMilli(), pending)
+            val at = reminderAt(schedule, zone) ?: continue
+            if (schedule.lastReminderAt == at) continue
+            if (at > now || schedule.snoozedUntil != null && now < schedule.end.atZone(zone).toInstant()) {
+                register(context, schedule.id, at, maxOf(at, now))
+            }
         }
+    }
+
+    private fun register(context: Context, id: String, expected: Instant, at: Instant) {
+        val am = context.getSystemService(AlarmManager::class.java)
+        val pending = PendingIntent.getBroadcast(context, 0, intent(context, id)
+            .putExtra("expected", expected.toEpochMilli()), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        if (AlarmScheduler.canSchedule(context)) {
+            try {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at.toEpochMilli(), pending)
+                return
+            } catch (_: SecurityException) {
+                // The user can revoke exact alarm access while this call is in flight.
+            }
+        }
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at.toEpochMilli(), pending)
+    }
+
+    private fun cancel(context: Context, id: String) {
+        PendingIntent.getBroadcast(context, 0, intent(context, id),
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)?.let {
+            context.getSystemService(AlarmManager::class.java).cancel(it)
+            it.cancel()
+        }
+        context.getSystemService(NotificationManager::class.java).cancel(TAG + id, 0)
     }
 
     fun refresh(context: Context) {
         update(context, emptyList())
     }
 
-    fun deliver(context: Context, incoming: Intent) {
+    fun receive(context: Context, incoming: Intent): Unit = synchronized(lock) {
         val id = incoming.data?.lastPathSegment ?: return
-        val schedules = DatedScheduleStore(context.filesDir.toPath().resolve("dated-schedules-v1.json")).read()
-        val entry = schedules.firstOrNull { it.id == id } ?: return
-        val whenMillis = reminderAt(entry, ZoneId.systemDefault())?.toEpochMilli() ?: return
-        if (incoming.getLongExtra("expected", -1L) != whenMillis) return
-        if (Instant.now() > entry.end.atZone(ZoneId.systemDefault()).toInstant()) return
-        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+        val whenMillis = incoming.getLongExtra("expected", -1L)
+        if (whenMillis < 0) return
+        val expected = Instant.ofEpochMilli(whenMillis)
+        val zone = ZoneId.systemDefault()
+        val now = Instant.now()
+        val store = store(context)
+        val entry = store.read().firstOrNull { it.id == id } ?: return
+        if (incoming.action == null) {
+            if (!NotificationManagerCompat.from(context).areNotificationsEnabled() ||
+                !canDeliverReminder(entry, expected, now, zone)) return
+            val saved = store.updateOccurrence(entry) { it.copy(lastReminderAt = expected) } ?: return
+            show(context, saved, expected, incoming.data)
+            return
+        }
+        val action = ReminderAction.entries.firstOrNull { ACTION_PREFIX + it.name == incoming.action } ?: return
+        if (action == ReminderAction.SNOOZE && entry.lastReminderAt == expected && reminderAt(entry, zone) == expected &&
+            now.plusSeconds(300) >= entry.end.atZone(zone).toInstant()) {
+            show(context, entry, expected, incoming.data, "일정 종료까지 5분 미만이라 미룰 수 없어요.")
+            return
+        }
+        val result = try {
+            ScheduleReminderActions(store, GoalStore(context)).apply(id, expected, action, now, zone)
+        } catch (_: Exception) {
+            show(context, entry, expected, incoming.data, "저장하지 못했어요. 다시 시도해 주세요.")
+            return
+        }
+        when (result) {
+            ScheduleActionResult.SNOOZED -> {
+                val updated = store.read().firstOrNull { it.id == id } ?: return
+                val at = reminderAt(updated, zone) ?: return
+                try {
+                    register(context, id, at, at)
+                    context.getSystemService(NotificationManager::class.java).cancel(TAG + id, 0)
+                } catch (_: Exception) {
+                    show(context, updated, expected, incoming.data,
+                        "미루기를 저장했어요. 미루를 열어 알림 예약을 다시 확인해 주세요.", statusOnly = true)
+                }
+            }
+            ScheduleActionResult.STARTED -> {
+                val updated = store.read().firstOrNull { it.id == id } ?: return
+                show(context, updated, expected, incoming.data, "시작했어요.")
+            }
+            ScheduleActionResult.DONE -> cancel(context, id)
+            ScheduleActionResult.GOAL_PENDING, ScheduleActionResult.GOAL_UNAVAILABLE -> {
+                cancel(context, id)
+                show(context, entry, expected, incoming.data, if (result == ScheduleActionResult.GOAL_PENDING)
+                    "일정을 완료했어요. 앱을 다시 열면 목표 반영을 재시도해요."
+                else "일정을 완료했어요. 연결한 행동은 내 목표에서 확인해 주세요.", statusOnly = true)
+            }
+            ScheduleActionResult.STALE -> Unit
+        }
+    }
+
+    private fun show(context: Context, entry: DatedSchedule, expected: Instant, uri: Uri?, message: String? = null,
+        statusOnly: Boolean = false,
+    ) {
         val notifications = context.getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, "미루 일정 알림", NotificationManager.IMPORTANCE_DEFAULT))
         val open = PendingIntent.getActivity(context, 0,
             Intent(context, MainActivity::class.java)
                 .setAction(OPEN_SCHEDULE)
-                .setData(incoming.data)
+                .setData(uri)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        notifications.notify(TAG + id, 0,
-            NotificationCompat.Builder(context, CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle("미루 일정 알림")
-                .setContentText(entry.title)
-                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-                .setContentIntent(open)
-                .setAutoCancel(true)
-                .build())
+        val lockScreen = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("미루 일정 알림")
+            .setContentText(if (statusOnly) "미루에서 결과를 확인해 주세요." else "미루에서 일정을 확인할 수 있어요.")
+            .setContentIntent(open)
+            .setAutoCancel(true)
+        val builder = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("미루 일정 알림")
+            .setContentText(message ?: entry.title)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+        if (message != null) builder.setSilent(true)
+        fun addAction(action: ReminderAction, label: String) {
+            val button = intent(context, entry.id).setAction(ACTION_PREFIX + action.name)
+                .setData(uri?.buildUpon()?.appendQueryParameter("occurrence", expected.toEpochMilli().toString())?.build())
+                .putExtra("expected", expected.toEpochMilli())
+            val pending = PendingIntent.getBroadcast(context, 0, button, PendingIntent.FLAG_IMMUTABLE)
+            builder.addAction(0, label, pending)
+            lockScreen.addAction(0, label, pending)
+        }
+        if (!statusOnly) {
+            if (entry.progress != ScheduleProgress.STARTED) {
+                addAction(ReminderAction.START, "시작")
+                if (Instant.now().plusSeconds(300) < entry.end.atZone(ZoneId.systemDefault()).toInstant()) {
+                    addAction(ReminderAction.SNOOZE, "5분 뒤 알림")
+                }
+            }
+            addAction(ReminderAction.COMPLETE, "완료")
+        }
+        notifications.notify(TAG + entry.id, 0, builder.setPublicVersion(lockScreen.build()).build())
     }
 
     const val OPEN_SCHEDULE = "com.mysunrise.mobile.OPEN_SCHEDULE_REMINDER"
+    private const val ACTION_PREFIX = "com.mysunrise.mobile.SCHEDULE_"
 }
 
 class ScheduleReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        runCatching { ScheduleReminder.deliver(context, intent) }
-            .onFailure { Log.w("MiruReminder", "Schedule reminder could not be delivered") }
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                ScheduleReminder.receive(context.applicationContext, intent)
+            } catch (_: Exception) {
+                Log.w("MiruReminder", "Schedule reminder could not be processed")
+            } finally {
+                pending.finish()
+            }
+        }
     }
 }
 
