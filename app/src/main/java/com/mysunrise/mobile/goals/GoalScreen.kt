@@ -235,14 +235,16 @@ internal fun GoalScreen(onBack: () -> Unit, onPlanGoal: (String, String) -> Unit
                             Text("선택한 목표를 일정에 넣기")
                         }
                     }
-                    val hiddenAncestor = model.hiddenShareAncestor(node.id)
-                    GoalEdit(checkNotNull(draft), model.percent(node.id), isAction, saving, hiddenAncestor,
-                        onDraftChange = { draft = it },
-                        onOpenAncestor = { ancestor ->
-                            selected = ancestor.id
-                            adding = false
-                        }) { updated ->
-                        save(model.update(updated), node.id)
+                    key(node.id, node.ownProgress, node.share) {
+                        val hiddenAncestor = model.hiddenShareAncestor(node.id)
+                        GoalEdit(checkNotNull(draft), model.percent(node.id), isAction, saving, hiddenAncestor,
+                            onDraftChange = { draft = it },
+                            onOpenAncestor = { ancestor ->
+                                selected = ancestor.id
+                                adding = false
+                            }) { updated ->
+                            save(model.update(updated), node.id)
+                        }
                     }
                     if (adding) {
                         GoalNameForm(saving, "작은 목표 저장") { label, type ->
