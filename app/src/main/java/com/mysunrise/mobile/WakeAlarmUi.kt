@@ -446,7 +446,7 @@ private fun WakeReadiness(wake: WakeReadback, exact: () -> Unit, notifications: 
             Text("WiZ 일출 · " + when {
                 bulbAddress.isBlank() -> "전구 연결 설정 필요"
                 lightStatus != null -> lightStatus
-                else -> "다음 기상 카드에서 전구 연결을 확인할 수 있어요."
+                else -> "조명 탭에서 전구 응답을 확인할 수 있어요."
             })
             Text("정해진 시각에 울리기 · ${if (wake.canSchedule) "허용됨" else "권한 필요"}")
             if (!wake.canSchedule) TextButton(onClick = exact) { Text("알람 권한 열기") }

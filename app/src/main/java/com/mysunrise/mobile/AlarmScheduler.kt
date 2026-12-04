@@ -40,6 +40,13 @@ internal fun wakeReservation(
     else -> WakeReservation.UNCONFIRMED
 }
 
+/** Android may expose another alarm first; do not rewrite the saved reservation in that case. */
+internal fun retryUnconfirmedWake(latest: WakeReservation, schedule: () -> Unit): Boolean {
+    if (latest != WakeReservation.UNCONFIRMED) return false
+    schedule()
+    return true
+}
+
 /** Keep wake-up sound scheduling independent of the bulb network. */
 object AlarmScheduler {
     const val ACTION_SUNRISE = "com.mysunrise.mobile.START_SUNRISE"

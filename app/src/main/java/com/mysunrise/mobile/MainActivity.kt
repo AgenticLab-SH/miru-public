@@ -154,8 +154,11 @@ private fun SunriseScreen(
     var showWakeOptions by rememberSaveable { mutableStateOf(false) }
     var wakeStatus by rememberSaveable { mutableStateOf<String?>(null) }
     var wakeLightStatus by remember { mutableStateOf<String?>(null) }
-    var status by rememberSaveable { mutableStateOf("") }
+    // Connection readback, light commands and settings saves are different results.
+    var status by remember { mutableStateOf("") }
     var connectionStatus by rememberSaveable { mutableStateOf("") }
+    var draftReadStatus by remember { mutableStateOf("") }
+    var draftCommandStatus by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var hasWizKey by remember { mutableStateOf(wizKeys.hasKey()) }
     val importWizKey = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -165,6 +168,10 @@ private fun SunriseScreen(
                 try {
                     withContext(Dispatchers.IO) { wizKeys.importHomeFile(uri) }
                     hasWizKey = true
+                    wakeLightStatus = null
+                    status = ""
+                    draftReadStatus = ""
+                    draftCommandStatus = ""
                     connectionStatus = "WiZ 연결 파일을 이 휴대폰에 저장했어요."
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                 catch (_: Exception) { connectionStatus = "WiZ 연결 파일을 읽지 못했어요. WiZ에서 내보낸 파일을 선택해 주세요." }
@@ -202,8 +209,32 @@ private fun SunriseScreen(
     val next = if (saved.enabled) wakeTimes(saved, wake.now, wake.zone) else null
     val reservation = wakeReservation(next, wake.canSchedule, wake.systemAlarm, context.packageName)
     val isLightRamping by SunriseService.isLightRamping.collectAsState()
+    fun checkRegisteredBulb() {
+        val address = saved.bulbIp
+        if (busy || address.isBlank()) return
+        busy = true
+        wakeLightStatus = "전구 응답을 확인하는 중이에요."
+        scope.launch {
+            try {
+                val result = wizConnectionReadback(wizClient.getState(address).opt("state"))
+                if (saved.bulbIp == address) wakeLightStatus = result
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (saved.bulbIp == address) wakeLightStatus =
+                    "연결 확인 불가. " + (e.message ?: "전구 전원과 같은 Wi-Fi 연결을 확인해 주세요.")
+            } finally {
+                busy = false
+            }
+        }
+    }
     fun saveSettings(updated: SunriseConfig, success: String, showResult: (String) -> Unit): Boolean {
-        if (saved.bulbIp != updated.bulbIp) wakeLightStatus = null
+        if (saved.bulbIp != updated.bulbIp) {
+            wakeLightStatus = null
+            status = ""
+            draftReadStatus = ""
+            draftCommandStatus = ""
+        }
         val changedAlarm = saved.asWakeAlarm() != updated.asWakeAlarm()
         if (saved.hour != updated.hour || saved.minute != updated.minute || saved.durationMinutes != updated.durationMinutes) {
             val changed = runCatching { syncSleepLightEnd(context, updated) }
@@ -257,8 +288,8 @@ private fun SunriseScreen(
                         WakeReservation.OFF -> "기상 시간을 정하고 알람을 켜면 예약할 수 있어요."
                         WakeReservation.PERMISSION_REQUIRED -> "휴대폰에서 미루의 알람 예약을 허용해 주세요."
                         WakeReservation.CONFIRMED -> "휴대폰에 소리 알람이 예약됐어요."
-                        WakeReservation.OTHER_ALARM_FIRST -> "휴대폰에 다른 알람이 먼저 표시돼 미루 예약을 확인할 수 없어요."
-                        WakeReservation.UNCONFIRMED -> "휴대폰에서 예약을 확인하지 못했어요. 아래에서 다시 예약해 주세요."
+                        WakeReservation.OTHER_ALARM_FIRST -> "다른 알람이 먼저 표시돼 기본 기상 예약을 아직 확인할 수 없어요."
+                        WakeReservation.UNCONFIRMED -> "휴대폰에서 미루의 기본 기상 예약을 확인하지 못했어요."
                     }, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         style = MaterialTheme.typography.bodyMedium)
                     if (!editingWake) {
@@ -269,15 +300,29 @@ private fun SunriseScreen(
                                 }
                                 TextButton(onClick = ::editPrimary) { Text("기상 알람 변경") }
                             }
+                            WakeReservation.OTHER_ALARM_FIRST -> {
+                                Button(onClick = { wakeStatus = null; wake.refresh() },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                                    Text("예약 상태 다시 확인")
+                                }
+                            }
                             WakeReservation.UNCONFIRMED -> {
-                                Button(enabled = !busy, modifier = Modifier.heightIn(min = 48.dp), onClick = {
-                                    wakeStatus = runCatching { AlarmScheduler.schedule(context) }.fold(
-                                        { "예약을 다시 요청했어요. 위에서 결과를 확인해 주세요." },
-                                        { "예약하지 못했어요. 알람 권한을 확인해 주세요." },
+                                Button(enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), onClick = {
+                                    wakeStatus = runCatching {
+                                        val current = ConfigStore.load(context)
+                                        val expected = if (current.enabled) wakeTimes(current, System.currentTimeMillis(), ZoneId.systemDefault()) else null
+                                        val latest = wakeReservation(expected, AlarmScheduler.canSchedule(context),
+                                            AlarmScheduler.systemNext(context), context.packageName)
+                                        retryUnconfirmedWake(latest) { AlarmScheduler.schedule(context) }
+                                    }.fold(
+                                        { requested -> if (requested) "다시 예약을 요청했어요. 위 상태를 확인해 주세요." else null },
+                                        { "예약 요청을 마치지 못했어요. 위 상태를 확인해 주세요." },
                                     )
                                     wake.refresh()
-                                }) { Text("저장된 설정으로 다시 예약") }
-                                TextButton(onClick = ::editPrimary) { Text("기상 알람 변경") }
+                                }) { Text("같은 설정으로 다시 예약") }
+                                TextButton(onClick = ::editPrimary, modifier = Modifier.heightIn(min = 48.dp)) {
+                                    Text("기상 알람 변경")
+                                }
                             }
                             else -> Button(onClick = ::editPrimary, modifier = Modifier.heightIn(min = 48.dp)) {
                                 Text(if (next == null) "기상 알람 설정" else "기상 알람 변경")
@@ -302,25 +347,14 @@ private fun SunriseScreen(
                             }) { Text("남은 시간 동안 일출 시작") }
                         }
                         if (saved.bulbIp.isNotBlank()) {
-                            TextButton(enabled = !busy, onClick = {
-                                val bulb = saved.bulbIp
-                                busy = true
-                                wakeLightStatus = "전구 상태를 확인하는 중이에요."
-                                scope.launch {
-                                    try {
-                                        val on = wizClient.getState(bulb).opt("state") as? Boolean
-                                            ?: error("전구의 전원 상태를 읽지 못했어요.")
-                                        wakeLightStatus = if (on) "WiZ 응답 확인 · 켜짐" else "WiZ 응답 확인 · 꺼짐"
-                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                        throw cancelled
-                                    } catch (failure: Exception) {
-                                        wakeLightStatus = failure.message ?: "전구 연결을 확인하지 못했어요."
-                                    } finally {
-                                        busy = false
-                                    }
-                                }
-                            }) { Text("일출 전구 연결 확인") }
-                            wakeLightStatus?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+                            wakeLightStatus?.let { Text("일출 전구 · $it", Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+                            TextButton(onClick = openLighting, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Text("조명에서 전구 연결 확인")
+                            }
+                        } else {
+                            TextButton(onClick = openLighting, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Text("WiZ 연결하기")
+                            }
                         }
                         if (!wake.alarmAudible) {
                             Text("시스템 알람 볼륨을 확인해 주세요.", style = MaterialTheme.typography.bodyMedium)
@@ -436,6 +470,17 @@ private fun SunriseScreen(
             }
 
             if (saved.bulbIp.isNotBlank()) MiruGlassPanel {
+                Text("WiZ 연결 상태", style = MaterialTheme.typography.titleMedium)
+                Text(wakeLightStatus ?: "전구 등록됨 · 연결 확인 전",
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                Text("전구 연결과 소리 알람은 별개예요.", style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(enabled = !busy, onClick = ::checkRegisteredBulb,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("전구 연결 확인") }
+                TextButton(enabled = !busy, onClick = ::openBulbSettings,
+                    modifier = Modifier.heightIn(min = 48.dp)) { Text("연결 설정") }
+            }
+
+            if (saved.bulbIp.isNotBlank()) MiruGlassPanel {
             Text("지금 조명 조절", style = MaterialTheme.typography.titleMedium)
             Text("밝기 $manualBrightness%", style = MaterialTheme.typography.labelLarge)
             Slider(value = manualBrightness.toFloat(), onValueChange = { manualBrightness = it.toInt() },
@@ -455,15 +500,16 @@ private fun SunriseScreen(
                     val ip = saved.bulbIp
                     val brightness = manualBrightness
                     val kelvin = manualKelvin
-                    status = "조명에 밝기와 빛 색을 적용하는 중이에요."
+                    wakeLightStatus = null
+                    status = "밝기와 빛 색을 적용하는 중이에요."
                     scope.launch {
                         try {
                             val applied = wizClient.fadeWhiteLight(ip, brightness, kelvin, saved.fadeShape)
-                            status = "조명 확인 완료 · 밝기 $applied%, 빛 색 $kelvin K"
+                            status = "적용 확인 · 밝기 $applied%, 빛 색 $kelvin K"
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            status = e.message ?: "조명을 조절하지 못했어요."
+                            status = "조명 적용 확인 불가. " + (e.message ?: "전구 연결을 확인해 주세요.")
                         } finally {
                             busy = false
                         }
@@ -472,10 +518,15 @@ private fun SunriseScreen(
             ) { Text("밝기와 빛 색 적용") }
             OutlinedButton(enabled = !busy, onClick = {
                 busy = true
+                val address = saved.bulbIp
+                wakeLightStatus = null
+                status = "전구 끄기를 확인하는 중이에요."
                 scope.launch {
-                    try { wizClient.switchOff(saved.bulbIp); status = "조명을 껐어요." }
+                    try { wizClient.switchOff(address); status = "전구 꺼짐 확인" }
                     catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                    catch (e: Exception) { status = e.message ?: "전구를 끄지 못했어요." }
+                    catch (e: Exception) {
+                        status = "꺼짐 확인 불가. " + (e.message ?: "전구 연결을 확인해 주세요.")
+                    }
                     finally { busy = false }
                 }
             }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("조명 끄기") }
@@ -502,15 +553,17 @@ private fun SunriseScreen(
                             busy = true
                             val ip = saved.bulbIp
                             val shape = saved.fadeShape
+                            wakeLightStatus = null
+                            status = "조명 제안을 적용하는 중이에요."
                             scope.launch {
                                 try {
                                     if (draft.on) wizClient.fadeWhiteLight(ip, checkNotNull(draft.brightness), checkNotNull(draft.kelvin), shape)
                                     else wizClient.switchOff(ip)
-                                    status = "ChatGPT 조명 제안을 적용하고 전구 상태를 확인했어요."
+                                    status = "조명 제안 적용 확인"
                                     showGptLight = false
                                 } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                                catch (_: Exception) {
-                                    status = "조명 상태를 확인하지 못했어요. 현재 전구를 확인해 주세요."
+                                catch (e: Exception) {
+                                    status = "조명 제안 적용 확인 불가. " + (e.message ?: "현재 전구를 확인해 주세요.")
                                     gptLightFailed = true
                                 } finally {
                                     busy = false
@@ -548,6 +601,9 @@ private fun SunriseScreen(
                 }
             }
             if (lightDetails || saved.bulbIp.isBlank()) {
+            if (saved.bulbIp.isBlank()) {
+                Text("전구가 아직 등록되지 않았어요. 전구 없이도 소리 알람과 기존 시간표를 사용할 수 있어요.")
+            }
             Text(
                 "WiZ 앱에서 로컬 통신을 켜고, 휴대폰을 전구와 같은 Wi-Fi에 연결해 주세요.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -555,60 +611,70 @@ private fun SunriseScreen(
             MiruTextField(cfg.bulbIp, {
                 cfg = cfg.copy(bulbIp = it.trim())
                 connectionStatus = ""
+                draftReadStatus = ""
+                draftCommandStatus = ""
             }, "전구 주소 (예: 192.168.0.42)")
             Text(if (hasWizKey) "WiZ 연결 파일 등록됨" else "WiZ에서 연결을 제한한 경우에는 WiZ 연결 파일을 불러오세요.",
                 style = MaterialTheme.typography.bodySmall)
             OutlinedButton(enabled = !busy, onClick = {
                 importWizKey.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
-            }) { Text(if (hasWizKey) "WiZ 연결 파일 다시 불러오기" else "WiZ 연결 파일 불러오기") }
-
-            @OptIn(ExperimentalLayoutApi::class)
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    enabled = !busy && cfg.bulbIp.isNotBlank(),
-                    onClick = {
-                        val address = cfg.bulbIp
-                        busy = true
-                        connectionStatus = "전구에 연결하는 중이에요."
-                        scope.launch {
-                            try {
-                                val result = wizClient.getState(address)
-                                if (cfg.bulbIp == address) connectionStatus = when (result.opt("state")) {
-                                    true -> "전구에 연결했어요. 지금 켜져 있어요."
-                                    false -> "전구에 연결했어요. 지금 꺼져 있어요."
-                                    else -> "전구가 응답했지만 켜짐 상태를 확인하지 못했어요."
-                                }
-                            } catch (failure: kotlinx.coroutines.CancellationException) {
-                                throw failure
-                            } catch (failure: Exception) {
-                                if (cfg.bulbIp == address) connectionStatus = failure.message ?: "전구에 연결하지 못했어요."
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                ) { Text("연결 확인") }
-                OutlinedButton(
-                    enabled = !busy && cfg.bulbIp.isNotBlank(),
-                    onClick = {
-                        val address = cfg.bulbIp
-                        busy = true
-                        connectionStatus = "전구를 켜는 중이에요."
-                        scope.launch {
-                            try {
-                                wizClient.adjustWhiteLight(address, 20, 2700)
-                                if (cfg.bulbIp == address) connectionStatus = "조명을 20% 밝기로 켰어요."
-                            } catch (failure: kotlinx.coroutines.CancellationException) {
-                                throw failure
-                            } catch (failure: Exception) {
-                                if (cfg.bulbIp == address) connectionStatus = failure.message ?: "조명을 켜지 못했어요."
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                ) { Text("켜기 시험") }
+            }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text(if (hasWizKey) "WiZ 연결 파일 다시 불러오기" else "WiZ 연결 파일 불러오기")
             }
+
+            OutlinedButton(
+                enabled = !busy && cfg.bulbIp.isNotBlank(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                onClick = {
+                    val address = cfg.bulbIp
+                    busy = true
+                    draftReadStatus = "입력한 전구의 응답을 확인하는 중이에요."
+                    scope.launch {
+                        try {
+                            val result = wizConnectionReadback(wizClient.getState(address).opt("state"))
+                            if (cfg.bulbIp == address) draftReadStatus = result
+                            if (saved.bulbIp == address) wakeLightStatus = result
+                        } catch (failure: kotlinx.coroutines.CancellationException) {
+                            throw failure
+                        } catch (failure: Exception) {
+                            val message = "연결 확인 불가. " + (failure.message ?: "전구 전원과 같은 Wi-Fi를 확인해 주세요.")
+                            if (cfg.bulbIp == address) draftReadStatus = message
+                            if (saved.bulbIp == address) wakeLightStatus = message
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+            ) { Text("입력한 전구 연결 확인") }
+            if (draftReadStatus.isNotBlank()) Text(draftReadStatus, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            OutlinedButton(
+                enabled = !busy && cfg.bulbIp.isNotBlank(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                onClick = {
+                    val address = cfg.bulbIp
+                    busy = true
+                    draftReadStatus = ""
+                    if (saved.bulbIp == address) {
+                        wakeLightStatus = null
+                        status = ""
+                    }
+                    draftCommandStatus = "켜기 시험 중이에요."
+                    scope.launch {
+                        try {
+                            wizClient.adjustWhiteLight(address, 20, 2700)
+                            if (cfg.bulbIp == address) draftCommandStatus = "켜기 시험 확인 · 밝기 20%"
+                        } catch (failure: kotlinx.coroutines.CancellationException) {
+                            throw failure
+                        } catch (failure: Exception) {
+                            if (cfg.bulbIp == address) draftCommandStatus =
+                                "켜기 시험 확인 불가. " + (failure.message ?: "전구 연결을 확인해 주세요.")
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+            ) { Text("켜기 시험") }
+            if (draftCommandStatus.isNotBlank()) Text(draftCommandStatus, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             Button(
                 enabled = !busy && (cfg.bulbIp.isNotBlank() || saved.bulbIp.isNotBlank()),
                 onClick = { saveSettings(saved.copy(bulbIp = cfg.bulbIp), "전구 설정을 저장했어요.") { connectionStatus = it } },
@@ -656,6 +722,12 @@ private fun SunriseScreen(
         }
         }
     }
+}
+
+internal fun wizConnectionReadback(state: Any?): String = when (state) {
+    true -> "마지막 응답 · 전구 켜짐"
+    false -> "마지막 응답 · 전구 꺼짐"
+    else -> "전구가 응답했지만 전원 상태를 확인하지 못했어요."
 }
 
 private val wakeDateFormat = DateTimeFormatter.ofPattern("M월 d일 (E) HH:mm", Locale.KOREAN)

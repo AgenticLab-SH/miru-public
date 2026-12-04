@@ -40,6 +40,15 @@ class WakeReservationTest {
         assertEquals(millis("2026-12-06T23:40"), next.sunriseAt)
     }
 
+    @Test fun onlyUnconfirmedReservationMayBeRetried() {
+        var calls = 0
+        for (reservation in WakeReservation.entries) {
+            val requested = retryUnconfirmedWake(reservation) { calls++ }
+            assertEquals(reservation == WakeReservation.UNCONFIRMED, requested)
+        }
+        assertEquals(1, calls)
+    }
+
     @Test fun confirmationRequiresMatchingTimeAndOwner() {
         val expected = wakeTimes(config, millis("2026-12-01T07:00"), zone)
         val match = SystemWakeAlarm(expected.ringAt, owner, PRIMARY_WAKE)

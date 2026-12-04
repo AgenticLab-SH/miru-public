@@ -18,6 +18,13 @@ class WizPilotWriteTest {
 
     private fun droppedAck() = WizSocketException(WizSocketStage.RECEIVE, SocketTimeoutException())
 
+    @Test fun connectionReadbackReportsOnlyObservedPowerState() {
+        assertEquals("마지막 응답 · 전구 켜짐", wizConnectionReadback(true))
+        assertEquals("마지막 응답 · 전구 꺼짐", wizConnectionReadback(false))
+        assertEquals("전구가 응답했지만 전원 상태를 확인하지 못했어요.", wizConnectionReadback(null))
+        assertEquals(wizConnectionReadback(null), wizConnectionReadback("true"))
+    }
+
     @Test fun acknowledgesLostReplyByReadingLateOffAndRestoringOnce() = runBlocking<Unit> {
         var live = reading(on)
         var writes = 0
