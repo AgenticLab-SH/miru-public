@@ -199,6 +199,8 @@ internal fun GoalScreen(onBack: () -> Unit, onPlanGoal: (String, String) -> Unit
                     }
                     if (showArtwork) {
                         GoalDrawing(model, rotation, treeShape, pixels) { delta -> rotation += delta }
+                        Text("윤곽만 있는 조각은 목표 묶음, 채운 조각은 실행 행동이에요. 색은 유형, 진하기는 진행률이며 아래 목표 선택에서 글로 확인할 수 있어요.",
+                            modifier = Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyMedium)
                         @OptIn(ExperimentalLayoutApi::class)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(onClick = { rotation -= .32f }) { Text("왼쪽으로 돌리기") }
@@ -212,10 +214,11 @@ internal fun GoalScreen(onBack: () -> Unit, onPlanGoal: (String, String) -> Unit
                     }
                 }
                 MiruGlassPanel {
-                    Text("목표 선택", style = MaterialTheme.typography.titleLarge)
+                    Text("목표 선택", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                     fun rows(parent: GoalNode, depth: Int): List<Pair<GoalNode,Int>> =
                         listOf(parent to depth) + model.childrenOf(parent.id).flatMap { rows(it, depth + 1) }
                     rows(model.root, 0).forEach { (item, depth) ->
+                        val detail = goalSelectionDetail(model, item)
                         FilterChip(selected = item.id == node.id, enabled = !saving,
                             onClick = { selected = item.id; adding = false },
                             modifier = Modifier.padding(start = (depth * (if (compact) 4 else 8)).dp)
@@ -223,8 +226,8 @@ internal fun GoalScreen(onBack: () -> Unit, onPlanGoal: (String, String) -> Unit
                             label = {
                                 if (compact) Column(Modifier.padding(vertical = 4.dp)) {
                                     Text(item.title)
-                                    Text("${item.type.label} · ${model.percent(item.id)}%", style = MaterialTheme.typography.bodyMedium)
-                                } else Text("${item.title} · ${item.type.label} · ${model.percent(item.id)}%")
+                                    Text(detail, style = MaterialTheme.typography.bodyMedium)
+                                } else Text("${item.title} · $detail")
                             })
                     }
                 }
