@@ -190,7 +190,9 @@ internal object ScheduleReminder {
     ) {
         val notifications = context.getSystemService(NotificationManager::class.java)
         // Use actual delivery time, including a fresh decision on every snoozed reminder.
-        val quietNow = readScheduleQuietHours(context).isQuietAt(Instant.now(), ZoneId.systemDefault())
+        val shownAt = Instant.now()
+        val localZone = ZoneId.systemDefault()
+        val quietNow = readScheduleQuietHours(context).isQuietAt(shownAt, localZone)
         val channel = channelFor(notifications, quietNow) ?: return
         val open = PendingIntent.getActivity(context, 0,
             Intent(context, MainActivity::class.java)
@@ -213,6 +215,19 @@ internal object ScheduleReminder {
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
         if (quietNow || message != null) builder.setSilent(true)
+        val prompt = scheduleActionPrompt(
+            mode = readScheduleActionPromptMode(context),
+            quietNow = quietNow,
+            restDay = isSchedulePromptRestDay(context, shownAt.atZone(localZone).toLocalDate()),
+            statusUpdate = statusOnly || message != null,
+            hasProgress = entry.progress != null,
+            snoozed = entry.snoozedUntil != null,
+        )
+        // The collapsed text and separately built public version stay unchanged.
+        // Only the private expanded template receives the fixed action prompt.
+        if (prompt != null) {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText("${entry.title}\n\n$prompt"))
+        }
         fun addAction(action: ReminderAction, label: String) {
             val button = intent(context, entry.id).setAction(ACTION_PREFIX + action.name)
                 .setData(uri?.buildUpon()?.appendQueryParameter("occurrence", expected.toEpochMilli().toString())?.build())

@@ -3,6 +3,8 @@ package com.mysunrise.mobile
 import android.app.TimePickerDialog
 import android.content.Context
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -10,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -18,9 +21,26 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.LocalDate
 
 private const val PREFS = "miru_schedule_notifications"
 private const val QUIET_HOURS = "quiet_hours"
+private const val ACTION_PROMPT = "action_prompt"
+
+internal fun readScheduleActionPromptMode(context: Context): ScheduleActionPromptMode =
+    ScheduleActionPromptMode.decode(runCatching {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(ACTION_PROMPT, null)
+    }.getOrNull())
+
+// Read the existing routine rest-day preference without modifying it.
+internal fun isSchedulePromptRestDay(context: Context, date: LocalDate): Boolean =
+    runCatching {
+        date.toString() in context.getSharedPreferences("miru_feedback", Context.MODE_PRIVATE)
+            .getStringSet("routine_rest_days", emptySet()).orEmpty()
+    }.getOrDefault(true)
+
+private fun saveScheduleActionPromptMode(context: Context, mode: ScheduleActionPromptMode): Boolean =
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(ACTION_PROMPT, mode.name).commit()
 
 internal fun readScheduleQuietHours(context: Context): ScheduleQuietHours =
     ScheduleQuietHours.decode(runCatching {
@@ -90,5 +110,56 @@ internal fun ScheduleQuietHoursSettings() {
         notice?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
         Text("새로 표시되는 알림부터 적용돼요. 휴대폰에서 차단한 일정 알림은 표시되지 않아요.",
             style = MaterialTheme.typography.bodySmall)
+        HorizontalDivider()
+        ScheduleActionPromptSettings()
+    }
+}
+
+@Composable
+private fun ScheduleActionPromptSettings() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var saved by remember(context) { mutableStateOf(readScheduleActionPromptMode(context)) }
+    var selected by rememberSaveable { mutableStateOf(saved.name) }
+    var saving by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    val mode = ScheduleActionPromptMode.decode(selected)
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("행동 문구", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+        Text("일정 알림을 펼쳤을 때 첫 행동을 제안해요. 끄기는 문구만 끄며 일정 알림과 시작·미루기·완료는 유지돼요.")
+        Column(Modifier.selectableGroup()) {
+            for (choice in ScheduleActionPromptMode.entries) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
+                    selected = mode == choice, enabled = !saving, role = Role.RadioButton,
+                    onClick = { selected = choice.name; notice = null }
+                ), verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = mode == choice, onClick = null, enabled = !saving)
+                    Spacer(Modifier.width(8.dp))
+                    Text(choice.label)
+                }
+            }
+        }
+        Text("펼친 알림 미리보기", style = MaterialTheme.typography.labelLarge)
+        Text(mode.prompt ?: "추가 행동 문구 없음")
+        Text("조용한 시간, 휴식일, 다시 알림, 이미 시작한 일정에는 문구를 표시하지 않아요.",
+            style = MaterialTheme.typography.bodySmall)
+        Text("저장된 설정: ${saved.label}", style = MaterialTheme.typography.bodySmall)
+        Button(enabled = !saving && mode != saved, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            onClick = {
+                val requested = mode
+                saving = true
+                notice = null
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) {
+                        runCatching { saveScheduleActionPromptMode(context, requested) }.getOrDefault(false)
+                    }
+                    if (ok) saved = requested
+                    notice = if (ok) "저장했어요." else "저장을 확인하지 못했어요. 다시 시도해 주세요."
+                    saving = false
+                }
+            }) { Text(if (saving) "저장 중…" else "행동 문구 저장") }
+        notice?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+        Text("저장하면 새로 표시되는 일정 알림부터 적용돼요.", style = MaterialTheme.typography.bodySmall)
     }
 }
