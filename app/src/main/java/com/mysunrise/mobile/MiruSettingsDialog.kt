@@ -3,6 +3,7 @@ package com.mysunrise.mobile
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -55,7 +56,7 @@ internal fun MiruSettingsDialog(
                         "일정 추가" to addSchedule, "휴대폰 캘린더" to openCalendar)
                     GuideStep("ChatGPT 일정 제안", "ChatGPT 답변을 복사해 미루에서 미리본 뒤 저장해요. 제안함에 연결되지 않아도 답변 복사를 쓸 수 있어요.", close,
                         "ChatGPT로 일정 만들기" to openChatGpt)
-                    GuideStep("실행", "집중에서 시간을 골라 시작해요. 일정 알림을 받으려면 일정에 알림을 정하고 휴대폰에서 미루 알림을 허용해 주세요.", close,
+                    GuideStep("실행", "집중에서 시간을 골라 시작해요. 일정 알림을 받으려면 일정에 알림을 정하고 휴대폰에서 미루 알림을 허용해 주세요. 설정 탭의 조용한 시간은 일정 알림 소리와 진동만 줄여요.", close,
                         "집중 열기" to openFocus)
                     GuideStep("회고", "루틴 기록에서 완료율과 휴식일을 확인해요. Notion 요약은 고른 항목을 미리보고 복사해 생활 대시보드에 붙여넣어요.", close,
                         "루틴 기록 보기" to openReview, "Notion에 보낼 요약" to openNotion)
@@ -65,6 +66,8 @@ internal fun MiruSettingsDialog(
             } else {
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                     WakeOption("화면 테마", mode, MiruThemeMode.entries, MiruThemeMode::label, onChange = onTheme)
+                    HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                    ScheduleQuietHoursSettings()
                 }
             }
         }
