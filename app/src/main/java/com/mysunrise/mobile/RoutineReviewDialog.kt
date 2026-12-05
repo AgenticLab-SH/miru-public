@@ -39,8 +39,23 @@ internal fun RoutineReviewDialog(
                 if (possible > 0) Text("완료 $done/${possible}회 · ${100 * done / possible}%")
                 else Text("아직 완료한 루틴 기록이 없어요.")
                 Text("휴식일은 완료율 계산에서 빼고, 이미 체크한 기록은 보관해요.", style = MaterialTheme.typography.bodySmall)
-                if (scheduleExecution != null && scheduleExecution.elapsed > 0) {
-                    Text("지난 일정 ${scheduleExecution.elapsed}건 중 ${scheduleExecution.completed}건 완료 표시")
+                if (scheduleExecution != null) {
+                    if (scheduleExecution.elapsed > 0) {
+                        Text("지난 일정 ${scheduleExecution.elapsed}건 중 ${scheduleExecution.completed}건 완료 표시")
+                    }
+                    val actual = scheduleExecution.actualTime
+                    Text("실제 소요시간", style = MaterialTheme.typography.titleSmall)
+                    if (actual.measuredCount > 0) {
+                        Text("시작·완료 기록 ${actual.measuredCount}건 · 합계 ${formatScheduleActualDuration(actual.total)}")
+                    } else {
+                        Text("아직 시작과 완료를 모두 기록한 소요시간이 없어요.")
+                    }
+                    if (actual.withoutDurationCount > 0) {
+                        Text("완료는 기록했지만 소요시간을 알 수 없는 일정 ${actual.withoutDurationCount}건",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text("완료를 누른 날짜 기준이에요. 시작부터 완료까지의 시간이며, 중간 휴식도 포함돼요.",
+                        style = MaterialTheme.typography.bodySmall)
                 }
                 for (day in days) {
                     val count = routines.count { day in it.completedDates }

@@ -3,13 +3,16 @@ package com.mysunrise.mobile
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
-internal data class ScheduleExecution(val completed: Int = 0, val elapsed: Int = 0) {
+internal data class ScheduleExecution(
+    val completed: Int = 0, val elapsed: Int = 0, val actualTime: ScheduleActualTime = ScheduleActualTime(),
+) {
     val percent: Int get() = if (elapsed == 0) 0 else completed * 100 / elapsed
 
     fun record(schedule: DatedSchedule) =
-        ScheduleExecution(completed + if (schedule.isComplete) 1 else 0, elapsed + 1)
+        copy(completed = completed + if (schedule.isComplete) 1 else 0, elapsed = elapsed + 1)
 }
 
 internal enum class ScheduleTimeOfDay(val label: String, val startHour: Int, val endHour: Int) {
@@ -22,9 +25,11 @@ internal enum class ScheduleTimeOfDay(val label: String, val startHour: Int, val
 
 internal fun elapsedScheduleExecution(
     days: List<LocalDate>, now: LocalDateTime, schedules: List<DatedSchedule>,
+    zone: ZoneId = ZoneId.systemDefault(),
 ): ScheduleExecution = schedules.asSequence()
     .filter { it.start.toLocalDate() in days && it.end <= now }
     .fold(ScheduleExecution(), ScheduleExecution::record)
+    .copy(actualTime = summarizeScheduleActualTime(days, schedules, zone))
 
 internal data class RecordedScheduleSuggestion(
     val move: ScheduleMove,

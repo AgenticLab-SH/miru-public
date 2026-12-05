@@ -23,6 +23,9 @@ internal data class DatedSchedule(
     val progress: ScheduleProgress? = null,
     val snoozedUntil: Instant? = null,
     val lastReminderAt: Instant? = null,
+    // Device-local wall-clock instants recorded only by explicit start/complete actions.
+    val actualStartedAt: Instant? = null,
+    val actualCompletedAt: Instant? = null,
 ) {
     init {
         require(id.isNotBlank() && title.isNotBlank())

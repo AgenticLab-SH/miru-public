@@ -71,8 +71,10 @@ internal fun scheduledOccurrences(
         val offset = index * repeat.interval
         val start = first.start.plusDays(offset)
         val end = first.end.plusDays(offset)
-        first.copy(id = if (index == 0) first.id else occurrenceId(first.id, offset),
+        val row = first.copy(id = if (index == 0) first.id else occurrenceId(first.id, offset),
             start = start, end = end, series = ScheduleOccurrence(first.id, start, end))
+        if (index == 0) row else row.copy(progress = null, snoozedUntil = null, lastReminderAt = null,
+            actualStartedAt = null, actualCompletedAt = null)
     }
 }
 
@@ -137,6 +139,7 @@ internal fun planSeriesRangeChange(
         selected.copy(id = id, start = start, end = end,
             checklist = selected.checklist.map { it.copy(done = false) },
             progress = null, snoozedUntil = null, lastReminderAt = null,
+            actualStartedAt = null, actualCompletedAt = null,
             series = ScheduleOccurrence(seriesId, start, end, range = range.copy(last = last)))
     }
     return SeriesRangeChange(removed, added)

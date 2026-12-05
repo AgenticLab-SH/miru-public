@@ -35,10 +35,12 @@ internal class ScheduleReminderActions(private val schedules: DatedScheduleStore
             return if (schedules.updateOccurrence(schedule) { it.copy(snoozedUntil = next) } != null)
                 ScheduleActionResult.SNOOZED else ScheduleActionResult.STALE
         }
-        return recordProgress(schedule, action)
+        return recordProgress(schedule, action, now)
     }
 
-    fun recordProgress(schedule: DatedSchedule, action: ReminderAction): ScheduleActionResult {
+    fun recordProgress(
+        schedule: DatedSchedule, action: ReminderAction, now: Instant = Instant.now(),
+    ): ScheduleActionResult {
         if (schedule.isComplete) return ScheduleActionResult.STALE
         val progress = when (action) {
             ReminderAction.START -> ScheduleProgress.STARTED
@@ -46,8 +48,11 @@ internal class ScheduleReminderActions(private val schedules: DatedScheduleStore
             ReminderAction.SNOOZE -> error("Snooze requires a delivered reminder")
         }
         if (progress == schedule.progress) return ScheduleActionResult.STALE
-        val saved = schedules.updateOccurrence(schedule) { it.copy(progress = progress, snoozedUntil = null) }
-            ?: return ScheduleActionResult.STALE
+        val saved = schedules.updateOccurrence(schedule) {
+            it.copy(progress = progress, snoozedUntil = null,
+                actualStartedAt = if (action == ReminderAction.START) now else it.actualStartedAt,
+                actualCompletedAt = if (action == ReminderAction.COMPLETE) now else it.actualCompletedAt)
+        } ?: return ScheduleActionResult.STALE
         return when (progress) {
             ScheduleProgress.STARTED -> ScheduleActionResult.STARTED
             ScheduleProgress.DONE -> ScheduleActionResult.DONE

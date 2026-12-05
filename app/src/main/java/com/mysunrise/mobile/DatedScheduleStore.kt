@@ -196,6 +196,8 @@ internal class DatedScheduleStore(private val file: Path) {
             item.progress?.let { row.put("progress", it.name) }
             item.snoozedUntil?.let { row.put("snoozedUntil", it.toString()) }
             item.lastReminderAt?.let { row.put("lastReminderAt", it.toString()) }
+            item.actualStartedAt?.let { row.put("actualStartedAt", it.toString()) }
+            item.actualCompletedAt?.let { row.put("actualCompletedAt", it.toString()) }
             item.series?.let {
                 val series = JSONObject().put("id", it.seriesId)
                     .put("start", it.baseStart.toString()).put("end", it.baseEnd.toString())
@@ -262,7 +264,9 @@ internal class DatedScheduleStore(private val file: Path) {
                 if (row.isNull("goalActionId")) null else row.getString("goalActionId"),
                 if (row.isNull("progress")) null else ScheduleProgress.valueOf(row.getString("progress")),
                 if (row.isNull("snoozedUntil")) null else Instant.parse(row.getString("snoozedUntil")),
-                if (row.isNull("lastReminderAt")) null else Instant.parse(row.getString("lastReminderAt")))
+                if (row.isNull("lastReminderAt")) null else Instant.parse(row.getString("lastReminderAt")),
+                actualStartedAt = if (row.isNull("actualStartedAt")) null else Instant.parse(row.getString("actualStartedAt")),
+                actualCompletedAt = if (row.isNull("actualCompletedAt")) null else Instant.parse(row.getString("actualCompletedAt")))
         }
         require(schedules.distinctBy { it.id }.size == schedules.size) { "Duplicate schedule IDs" }
         val loaded = if (version == 1) recoverLegacySeries(schedules) else schedules
