@@ -24,7 +24,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.Duration
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -267,6 +270,10 @@ internal fun DatedScheduleEditor(
                 ScheduleSection("반복·알림·일정 유형", optionLabels.joinToString(" · "), showOptions, !saving) {
                     showOptions = !showOptions
                 }
+                if (start != end && repeatCount != null) {
+                    ScheduleReminderPreviewLine(existing, date.atTime(start),
+                        datedScheduleEnd(date, start, end), reminderMinutes, repeat)
+                }
                 if (showOptions || repeatCount == null) {
                     Text("시간이 정해진 약속은 고정, 옮길 수 있는 할 일은 유연을 선택해요.",
                         style = MaterialTheme.typography.bodySmall)
@@ -452,6 +459,30 @@ internal fun DatedScheduleEditor(
         },
         dismissButton = { TextButton(enabled = !saving, onClick = onClose) { Text("취소") } },
     )
+}
+
+@Composable
+private fun ScheduleReminderPreviewLine(
+    existing: DatedSchedule?, start: LocalDateTime, end: LocalDateTime,
+    reminderMinutes: Int?, repeat: ScheduleRepeat,
+) {
+    val draft = remember(existing, start, end, reminderMinutes) {
+        scheduleReminderPreviewDraft(existing, start, end, reminderMinutes)
+    }
+    val zone = ZoneId.systemDefault()
+    var now by remember(draft, zone) { mutableStateOf(Instant.now()) }
+    val preview = scheduleReminderPreview(draft, repeat, now, zone)
+    // Refresh only at a relevant time boundary while this editor is composed.
+    // No alarm, worker or notification is registered by the preview.
+    LaunchedEffect(draft, zone, preview.refreshAt) {
+        val boundary = preview.refreshAt ?: return@LaunchedEffect
+        do {
+            delay(Duration.between(Instant.now(), boundary).toMillis().coerceAtLeast(0L) + 1L)
+            now = Instant.now()
+        } while (now < boundary)
+    }
+    Text(preview.text, modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+        style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
