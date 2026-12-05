@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
@@ -38,7 +39,7 @@ internal fun RoutineReviewDialog(
                 Text("${days.first()} ~ ${days.last()}")
                 if (possible > 0) Text("완료 $done/${possible}회 · ${100 * done / possible}%")
                 else Text("아직 완료한 루틴 기록이 없어요.")
-                Text("휴식일은 완료율 계산에서 빼고, 이미 체크한 기록은 보관해요.", style = MaterialTheme.typography.bodySmall)
+                Text("휴식일은 루틴 완료율과 계획 대비 시간 비교에서 빼고, 기록은 보관해요.", style = MaterialTheme.typography.bodySmall)
                 if (scheduleExecution != null) {
                     if (scheduleExecution.elapsed > 0) {
                         Text("지난 일정 ${scheduleExecution.elapsed}건 중 ${scheduleExecution.completed}건 완료 표시")
@@ -56,6 +57,9 @@ internal fun RoutineReviewDialog(
                     }
                     Text("완료를 누른 날짜 기준이에요. 시작부터 완료까지의 시간이며, 중간 휴식도 포함돼요.",
                         style = MaterialTheme.typography.bodySmall)
+                    Text("계획 대비 실제 시간", Modifier.fillMaxWidth().semantics { heading() },
+                        style = MaterialTheme.typography.titleSmall)
+                    Text(scheduleExecution.comparePlan(restDays).message, modifier = Modifier.fillMaxWidth())
                 }
                 for (day in days) {
                     val count = routines.count { day in it.completedDates }
